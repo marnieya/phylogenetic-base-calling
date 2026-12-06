@@ -15,6 +15,8 @@ step0_run_all_steps.sh                # outlines how the shell scripts fit toget
 └─ ./aggregate_coverage.sh {real|reps|sim} <dir>   # has to be run three times, once per data source
 ```
 
+`scripts/legacy/` holds the earlier all-in-one plotting scripts (`plot_roc.py`, `plot_roc_simulated.py`, `probgen_plot_roc.py`). They are not imported by the current scripts and are kept for reference.
+
 #### Plotting dependencies
 
 ```

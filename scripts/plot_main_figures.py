@@ -500,6 +500,19 @@ def sample_metadata_1v5(stats, threshold_stats, run_metadata):
 # quality_flag_1v5 (real data)
 # ---------------------------------------------------------------------------
 
+# Right-side legend, same technique/rationale as _SAMPLE_METADATA_* above:
+# reserve less of the canvas at the bottom (no bottom-anchored legend here)
+# and more on the right instead, via _place_row_legend rather than
+# fig.legend(loc="upper center", ...). Panel size is unaffected either way
+# (_make_row_grid's right/bottom_margin_in overrides only change surrounding
+# canvas, not the panels themselves) -- only the overall figure dimensions
+# change. Legend text here is short (pass/caution/mask/SA/PP), so the same
+# right/legend_x fractions as sample_metadata_1v5 are generous enough.
+_QUALITY_FLAG_GRIDSPEC_RIGHT = 0.75
+_QUALITY_FLAG_BOTTOM_MARGIN_IN = 0.5
+_QUALITY_FLAG_LEGEND_X = 0.78
+
+
 def _draw_quality_flag_figure(mean_filter_stats, mean_filter_thr_stats,
                                plot_subsamples, filename):
     """
@@ -519,7 +532,9 @@ def _draw_quality_flag_figure(mean_filter_stats, mean_filter_thr_stats,
     2-row siblings exactly, not just approximately. Every panel shares the
     same y-axis (accuracy) range, computed from every point plotted across
     all panels with a 5% pad, and the same x-axis (call rate) range fixed
-    at (0, 1.05).
+    at (0, 1.05). Legend is placed off to the right (_place_row_legend,
+    vertically centered on the one row of panels) rather than
+    bottom-anchored, at the user's request — see _QUALITY_FLAG_* above.
     """
     lw  = 1.5
     sc  = 60
@@ -532,7 +547,8 @@ def _draw_quality_flag_figure(mean_filter_stats, mean_filter_thr_stats,
     ms_mle  = mean_filter_stats[condition]
     mts_mle = mean_filter_thr_stats[condition]
 
-    fig, axes, legend_y = _make_row_grid(1, n_subs)
+    fig, axes, _ = _make_row_grid(1, n_subs, right=_QUALITY_FLAG_GRIDSPEC_RIGHT,
+                                   bottom_margin_in=_QUALITY_FLAG_BOTTOM_MARGIN_IN)
     axes_flat = axes[0]
 
     all_acc_values = []
@@ -588,8 +604,8 @@ def _draw_quality_flag_figure(mean_filter_stats, mean_filter_thr_stats,
                markersize=lms, label="PP (all thresholds)")
     )
 
-    fig.legend(handles=legend_handles, loc="upper center",
-               bbox_to_anchor=(0.5, legend_y), fontsize=lfs, ncol=4)
+    _place_row_legend(fig, axes_flat, legend_handles,
+                       [h.get_label() for h in legend_handles], lfs, _QUALITY_FLAG_LEGEND_X)
     plt.savefig(filename, bbox_inches="tight")
     plt.close(fig)
 
@@ -751,6 +767,15 @@ def _add_row_labels(fig, axes, lfs, labels):
 # gene_region_1v5 (real data)
 # ---------------------------------------------------------------------------
 
+# Right-side legend, same technique/rationale as _SAMPLE_METADATA_*/
+# _QUALITY_FLAG_* above. right/legend_x are a bit further left than those
+# two (more canvas reserved) since this legend's longest entry ("2'-O-ribose
+# methyltransferase") is much wider than either of theirs.
+_GENE_REGION_GRIDSPEC_RIGHT = 0.68
+_GENE_REGION_BOTTOM_MARGIN_IN = 0.5
+_GENE_REGION_LEGEND_X = 0.71
+
+
 def _draw_gene_region_figure(mean_gene_stats, mean_gene_thr_stats, all_genes,
                               plot_subsamples, filename):
     """
@@ -775,7 +800,10 @@ def _draw_gene_region_figure(mean_gene_stats, mean_gene_thr_stats, all_genes,
     (structural / nonstructural genes) keep independent y-ranges rather than
     sharing one across the whole figure, since those two gene groups can sit
     at quite different accuracy levels and forcing them onto one scale would
-    squash whichever row has the smaller range.
+    squash whichever row has the smaller range. Legend is placed off to the
+    right (_place_row_legend, vertically centered across both rows of
+    panels) rather than bottom-anchored, at the user's request — see
+    _GENE_REGION_* above.
     """
     lw  = 1.5
     sc  = 60
@@ -802,7 +830,8 @@ def _draw_gene_region_figure(mean_gene_stats, mean_gene_thr_stats, all_genes,
     cat_colors = {g: cmap.colors[i % len(cmap.colors)] for i, g in enumerate(all_genes)}
 
     n_types = len(real.GENE_REGION_TYPES)
-    fig, axes, legend_y = _make_row_grid(n_types, n_subs)
+    fig, axes, _ = _make_row_grid(n_types, n_subs, right=_GENE_REGION_GRIDSPEC_RIGHT,
+                                   bottom_margin_in=_GENE_REGION_BOTTOM_MARGIN_IN)
 
     for row, gene_type in enumerate(real.GENE_REGION_TYPES):
         row_acc_values = []
@@ -864,8 +893,8 @@ def _draw_gene_region_figure(mean_gene_stats, mean_gene_thr_stats, all_genes,
                markersize=lms, label="PP (all thresholds)")
     )
     _add_row_labels(fig, axes, lfs, _GENE_TYPE_ROW_LABELS)
-    fig.legend(handles=legend_handles, loc="upper center",
-               bbox_to_anchor=(0.5, legend_y), fontsize=lfs, ncol=4)
+    _place_row_legend(fig, axes.flatten().tolist(), legend_handles,
+                       [h.get_label() for h in legend_handles], lfs, _GENE_REGION_LEGEND_X)
     plt.savefig(filename, bbox_inches="tight")
     plt.close(fig)
 
