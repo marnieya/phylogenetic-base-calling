@@ -79,7 +79,6 @@ SCENARIOS = [
         ".+2AGt..",
         Q40 * 4,
         "insertion followed by a read whose base is a letter",
-        known_issue="indel regexes are greedy: '+2AGt' also consumes the next read's 't'",
     ),
     Scenario(9, ".-1C..", Q40 * 3, "deletion annotation followed by a match"),
     Scenario(
@@ -87,7 +86,6 @@ SCENARIOS = [
         ".-1Gg..",
         Q40 * 4,
         "deletion annotation followed by a read whose base is a letter",
-        known_issue="indel regexes are greedy: '-1Gg' also consumes the next read's 'g'",
     ),
     Scenario(11, "**....", Q40 * 6, "deletion placeholders (*) are uninformative"),
     Scenario(12, "****", Q40 * 4, "only deletion placeholders, assembly has a gap: no call", sa="-", expect_row=False),

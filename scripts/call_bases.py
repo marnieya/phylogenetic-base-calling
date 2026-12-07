@@ -28,10 +28,6 @@ import sys
 PRIOR_SCALING = ["MLE", 0.001, 0.0]
 
 header = ['A','C','G','T','-']
-pattern1 = re.compile('-[0-9]+[ACGTNacgtn]+')
-pattern2 = re.compile('\\+[0-9]+[ACGTNacgtn*#]+')
-pattern3 = re.compile('\\$')
-pattern4 = re.compile('\\^.{1}')
 
 
 # ---------------------------------------------------------------------------
@@ -86,10 +82,32 @@ def read_priors(path):
 def strip_read_markers(match_str):
     """Reduce a pileup read-bases string to one character per read.
 
-    Removes read-start markers (^ plus the mapping-quality character),
-    read-end markers ($), and insertion/deletion annotations (+N.../-N...).
+    Removes read-start markers (^ plus the mapping-quality character, which
+    can be any character), read-end markers ($), and insertion/deletion
+    annotations. An annotation is +N or -N followed by exactly N bases, so
+    the parser reads the length rather than matching letters: in '.-1Gg' the
+    deleted base is 'G' and 'g' is the next read.
     """
-    return pattern1.sub('', pattern2.sub('', pattern3.sub('', pattern4.sub('', match_str))))
+    reads = []
+    i = 0
+    n = len(match_str)
+    while i < n:
+        c = match_str[i]
+        if c == '^':  # read start; the next character is its mapping quality
+            i += 2
+        elif c == '$':  # read end
+            i += 1
+        elif c == '+' or c == '-':  # indel annotation: +N/-N then N bases
+            j = i + 1
+            while j < n and match_str[j].isdigit():
+                j += 1
+            if j == i + 1:
+                raise ValueError(f"indel marker without a length in pileup bases: {match_str!r}")
+            i = j + int(match_str[i + 1:j])
+        else:
+            reads.append(c)
+            i += 1
+    return ''.join(reads)
 
 
 # ---------------------------------------------------------------------------

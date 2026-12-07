@@ -14,8 +14,10 @@ directory must look like:
         expected/
             <sample>_prob_calls_pr_scaling{MLE,0.001,0.0}_precise.txt
 
-The expected outputs were produced by call_bases.py as of commit 62cdc85.
-Call columns (sample..PP) must match exactly. The three *_val columns are
+expected/ holds output from the current call_bases.py. When a deliberate
+change alters the output, keep the previous expected files under another
+name (e.g. expected_preprint-2026/ for the tagged preprint code) and replace
+expected/ with the new output. Call columns (sample..PP) must match exactly. The three *_val columns are
 log10 values compared with a tight tolerance, so last-digit floating-point
 differences across platforms or numpy builds don't fail the test.
 
