@@ -144,7 +144,7 @@ def get_q(ref, m, e):
     if m.upper() in header:
         qualities[header.index(m.upper())] = 1-e
         return qualities
-    elif m=='*' or m=='N':
+    elif m=='*' or m=='N' or m=='n': # deletion placeholder or unknown base (either strand): uninformative
         return [1]*5
     elif m.upper() in ['R','Y','S','W','K','M','B','D','H','V']:
         return get_other_match(m.upper(),e)

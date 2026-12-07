@@ -316,12 +316,6 @@ def test_positions_without_reads_are_not_written(main_run):
         assert set(_rows_by_pos(main_run, cond)) == covered
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="get_q treats only uppercase 'N' as uninformative; a lowercase 'n' "
-    "gives NaN likelihoods and call_bases.py crashes for the whole sample "
-    "(ValueError: All-NaN slice encountered)",
-)
 def test_lowercase_n_read_is_uninformative(tmp_path):
     """A reverse-strand N ('n') should be ignored, like an uppercase 'N'."""
     s = Scenario(16, ".....n", Q40 * 6, "lowercase n read")

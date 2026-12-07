@@ -47,3 +47,17 @@ def test_strip_read_markers(bases, expected):
 def test_strip_read_markers_rejects_indel_without_length():
     with pytest.raises(ValueError):
         call_bases.strip_read_markers(".+A.")
+
+
+@pytest.mark.parametrize("read", ["*", "N", "n"])
+def test_uninformative_reads(read):
+    assert call_bases.get_q("A", read, 0.001) == [1] * 5
+
+
+@pytest.mark.parametrize("read,base_idx", [(".", 0), (",", 0), ("C", 1), ("g", 2), ("T", 3)])
+def test_informative_reads(read, base_idx):
+    e = 0.001
+    q = call_bases.get_q("A", read, e)
+    assert q[base_idx] == 1 - e
+    assert all(q[i] == e / 3 for i in range(4) if i != base_idx)
+    assert q[4] == 0
