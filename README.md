@@ -19,7 +19,7 @@ docs/                 tool documentation
 
 ```
 pip install -e ".[test]"
-gcc -O2 -o src/error_estimate/error_estimate src/error_estimate/error_estimate.c -lm
+make -C src/error_estimate
 ```
 
 ## Priors
