@@ -15,6 +15,8 @@ OUT=${OUT:-${HOME_PATH}/indel_fix_impact_$(date +%Y-%m-%d)}
 METADATA_DIR=${METADATA_DIR:-${HOME_PATH}/metadata}
 PYTHON=${PYTHON:-python3}          # 3.10+ with numpy (and matplotlib for `summarize`)
 JOBS=${JOBS:-8}
+# real-data subsample depths in the analysis; full depth is always included
+SUB_DEPTHS=${SUB_DEPTHS:-sub0.8,sub1,sub3,sub5,sub10,sub20}
 BEFORE_REF=${BEFORE_REF:-preprint-2026}
 AFTER_REF=${AFTER_REF:-HEAD}
 
@@ -26,7 +28,7 @@ echo "output: ${OUT}"
 for step in "${steps[@]}"; do
 case ${step} in
 scan)
-	${PYTHON} "${HERE}/scan_pileups.py" --out "${OUT}/scan" --jobs "${JOBS}" \
+	${PYTHON} "${HERE}/scan_pileups.py" --out "${OUT}/scan" --jobs "${JOBS}" --sub-depths "${SUB_DEPTHS}" \
 		--real-dirs "${REAL_ROOT}"/SRR*_files --sim-dirs "${SIM_ROOT}"/*_files ;;
 recall)
 	${PYTHON} "${HERE}/recall.py" --scan-dir "${OUT}/scan" --out "${OUT}" --jobs "${JOBS}" \

@@ -37,7 +37,10 @@ exists, because `call_bases.py` appends.
 
 ## Steps (`run_ponderosa.sh [scan|recall|compare|summarize]`)
 
-1. **scan**, `scan_pileups.py` (read-only, all pileups). For every pileup position it
+1. **scan**, `scan_pileups.py` (read-only, all pileups). A pileup is *in the analysis*
+   if it is full depth, a real subsample depth listed in `SUB_DEPTHS` (default
+   `sub0.8,sub1,sub3,sub5,sub10,sub20`), or simulated. Full depth is always included:
+   its calls don't enter the ROC-like curves, but its PP calls are kept for later use. For every pileup position it
    compares old vs new parsing and records whether `call_bases.py` writes a row there
    (same MSA filters, GT != N). It also counts lowercase `n` reads at written positions
    (predicted crash) and the original row counts per condition. Two items that will

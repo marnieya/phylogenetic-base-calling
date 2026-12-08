@@ -110,13 +110,14 @@ def original_row_counts(sample_dir, prefix_base):
     return counts
 
 
-def scan_pileup(sample_dir, pileup, dataset, real_depths, orig_cache):
+def scan_pileup(sample_dir, pileup, dataset, sub_depths, orig_cache):
     pileup_dir = sample_dir.rstrip("/") + "/"
     prefix, prefix_base = cb.parse_sample_names(pileup)
     label = sample_label(prefix, prefix_base)
     if dataset == "real":
         depth = "full" if prefix == prefix_base else prefix[len(prefix_base) + 1:]
-        in_analysis = depth in real_depths
+        # full depth is always included: its calls (not ROC curves) are kept for later use
+        in_analysis = depth == "full" or depth in sub_depths
     else:
         in_analysis = True
     info, msa_status = written_positions(pileup_dir, prefix, prefix_base)
@@ -211,14 +212,14 @@ def scan_pileup(sample_dir, pileup, dataset, real_depths, orig_cache):
 
 
 def scan_sample_dir(args):
-    sample_dir, dataset, real_depths = args
+    sample_dir, dataset, sub_depths = args
     orig_cache = {}
     results = []
     for p in sorted(glob.glob(os.path.join(sample_dir, "*_piledup.txt"))):
         name = os.path.basename(p)
         if "_rep" in name:  # sub20 replicate study: not part of the analysis
             continue
-        results.append(scan_pileup(sample_dir, name, dataset, real_depths, orig_cache))
+        results.append(scan_pileup(sample_dir, name, dataset, sub_depths, orig_cache))
     return results
 
 
@@ -226,14 +227,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--real-dirs", nargs="*", default=[], help="real-data sample dirs (SRR*_files)")
     ap.add_argument("--sim-dirs", nargs="*", default=[], help="simulated sample dirs (*_files)")
-    ap.add_argument("--real-depths", default="full,sub0.8,sub1,sub3,sub5,sub10,sub20",
-                    help="real-data depths that were base-called for the paper (default: %(default)s)")
+    ap.add_argument("--sub-depths", default="sub0.8,sub1,sub3,sub5,sub10,sub20",
+                    help="real-data subsample depths in the analysis (default: %(default)s); "
+                         "full depth is always included")
     ap.add_argument("--out", required=True, help="output dir for the scan tables")
     ap.add_argument("--jobs", type=int, default=8)
     a = ap.parse_args()
 
     os.makedirs(a.out, exist_ok=True)
-    depths = set(a.real_depths.split(","))
+    depths = set(a.sub_depths.split(","))
     tasks = [(d, "real", depths) for d in a.real_dirs] + [(d, "sim", depths) for d in a.sim_dirs]
     if not tasks:
         ap.error("no sample dirs given")
