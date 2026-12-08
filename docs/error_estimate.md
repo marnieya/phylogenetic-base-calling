@@ -16,7 +16,7 @@ Optimization (default): find the ε that maximizes the likelihood by golden-sect
 error_estimate <prefix>.PP.txt <prefix>_piledup.txt [--output corrected.<prefix>.PP.txt]
 ```
 
-`--output` writes the corrected probabilities in the same format as the input PP file. This is how the corrected priors used by `call_bases.py` are made, one run per pileup.
+`--output` writes the corrected probabilities in the same format as the input PP file. This is how the corrected priors used by `phylobc call` are made, one run per pileup.
 
 Grid evaluation: evaluate the log-likelihood on a grid of ε values and write them to `grid_output.txt`.
 

@@ -22,6 +22,14 @@ pip install -e ".[test]"
 gcc -O2 -o src/error_estimate/error_estimate src/error_estimate/error_estimate.c -lm
 ```
 
+## Base calling
+
+```
+phylobc call <sample>_piledup.txt <results_dir>/
+```
+
+Reads the pileup, the indexing MSA and the tronko priors (`tronko_PP/`) in `<results_dir>`, and appends the calls for each prior-scaling condition to `<results_dir>/<sample>_prob_calls_pr_scaling<condition>_precise.txt`. Run `python -m phylobc call ...` if the package is not installed (with `src/` on `PYTHONPATH`).
+
 ## Tests
 
 ```

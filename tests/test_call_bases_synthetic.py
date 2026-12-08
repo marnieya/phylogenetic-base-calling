@@ -1,4 +1,4 @@
-"""Unit tests for src/phylobc/call_bases.py on a small synthetic dataset.
+"""Unit tests for `phylobc call` (formerly scripts/call_bases.py) on a small synthetic dataset.
 
 Everything here is generated in the test: a 30-base toy genome, its
 ground-truth / reference / subsample-assembly alignment, tronko-style prior
@@ -17,6 +17,7 @@ unexpected pass, prompting the marker's removal.
 """
 
 import math
+import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -26,7 +27,9 @@ from typing import Dict, List, Optional
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-CALL_BASES = REPO / "src" / "phylobc" / "call_bases.py"
+PHYLOBC_CALL = [sys.executable, "-m", "phylobc", "call"]
+# run the package from src/ whether or not it is installed
+ENV = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(REPO / "src"), os.environ.get("PYTHONPATH")]))}
 
 # call_bases.py decides between the SRA and GISAID naming conventions by
 # looking for "SRR" in the pileup file name, so the synthetic sample needs it.
@@ -162,7 +165,8 @@ def _write_inputs(workdir: Path, scenarios) -> str:
 def _run(workdir: Path, pileup: str) -> subprocess.CompletedProcess:
     # call_bases.py builds paths by string concatenation: keep the trailing slash.
     return subprocess.run(
-        [sys.executable, str(CALL_BASES), pileup, f"{workdir}/"],
+        [*PHYLOBC_CALL, pileup, f"{workdir}/"],
+        env=ENV,
         cwd=workdir,
         capture_output=True,
         text=True,

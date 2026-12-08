@@ -1,4 +1,4 @@
-"""Regression test for src/phylobc/call_bases.py on real data (runs locally only).
+"""Regression test for `phylobc call` (formerly scripts/call_bases.py) on real data (runs locally only).
 
 Real sequencing data is not distributed with this repository, so this test
 reads its fixture from a local directory named by the environment variable
@@ -35,7 +35,9 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-CALL_BASES = REPO / "src" / "phylobc" / "call_bases.py"
+PHYLOBC_CALL = [sys.executable, "-m", "phylobc", "call"]
+# run the package from src/ whether or not it is installed
+ENV = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(REPO / "src"), os.environ.get("PYTHONPATH")]))}
 CONDITIONS = ["MLE", "0.001", "0.0"]
 N_CALL_COLS = 8  # sample, pos, n_reads, GT, SA, PR, LL, PP
 REL_TOL = 1e-9
@@ -65,7 +67,8 @@ def _run_call_bases(workdir: Path, pileup: str) -> None:
     # call_bases.py builds paths by string concatenation, so the directory
     # argument needs its trailing slash.
     subprocess.run(
-        [sys.executable, str(CALL_BASES), pileup, f"{workdir}/"],
+        [*PHYLOBC_CALL, pileup, f"{workdir}/"],
+        env=ENV,
         check=True,
         cwd=workdir,
     )
