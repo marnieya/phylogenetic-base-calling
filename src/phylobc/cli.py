@@ -1,5 +1,11 @@
 """Command line.
 
+    phylobc format-priors --raw RAW --out OUT
+
+`format-priors` writes a formatted copy of a raw tronko print-PP file (four
+probabilities per line) with a header row and a 1-based position column, the
+format `call` and error_estimate read. It never edits the raw file.
+
     phylobc call --pileup P --msa M --priors PP --corrected-priors CPP
                  --label L --out-prefix O [--conditions MLE,0.001,0.0]
 
@@ -21,7 +27,7 @@ import argparse
 
 from phylobc.calling import PRIOR_SCALING, call_pileup, write_calls
 from phylobc.indexing import read_indexing_msa
-from phylobc.priors import read_priors
+from phylobc.priors import format_priors, read_priors
 
 
 def parse_conditions(text):
@@ -56,8 +62,11 @@ def call(pileup, msa, priors, corrected_priors, label, out_prefix, conditions=PR
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="phylobc", description="Phylogenetically informed base calling.")
     sub = parser.add_subparsers(dest="command", required=True)
+    fp = sub.add_parser("format-priors", help="add the header and position column to a raw print-PP file")
+    fp.add_argument("--raw", required=True, help="raw print-PP output (4 tab-separated probabilities per line)")
+    fp.add_argument("--out", required=True, help="formatted PP file to write (<prefix>.PP.txt); must differ from --raw")
     p = sub.add_parser("call", help="call bases from one pileup (paper call-file format)",
-                       description=__doc__.split("\n\n", 2)[2], formatter_class=argparse.RawDescriptionHelpFormatter)
+                       description=__doc__.split("\n\n", 4)[4], formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--pileup", required=True, help="samtools pileup of the reads against the reference")
     p.add_argument("--msa", required=True, help="indexing MSA (single-line FASTA, 2 or 3 records)")
     p.add_argument("--priors", help="uncorrected tronko PP file (<prefix>.PP.txt); required for numeric conditions")
@@ -67,7 +76,13 @@ def main(argv=None):
     p.add_argument("--conditions", type=parse_conditions, default=PRIOR_SCALING,
                    help="comma-separated prior-scaling conditions (default: MLE,0.001,0.0)")
     args = parser.parse_args(argv)
-    if args.command == "call":
+    if args.command == "format-priors":
+        try:
+            n = format_priors(args.raw, args.out)
+        except ValueError as e:
+            parser.exit(1, f"phylobc format-priors: error: {e}\n")
+        print(f"{args.out}\t{n} positions")
+    elif args.command == "call":
         if "MLE" in args.conditions and not args.corrected_priors:
             parser.error("--corrected-priors is required for the MLE condition")
         if any(c != "MLE" for c in args.conditions) and not args.priors:

@@ -22,6 +22,14 @@ pip install -e ".[test]"
 gcc -O2 -o src/error_estimate/error_estimate src/error_estimate/error_estimate.c -lm
 ```
 
+## Priors
+
+```
+phylobc format-priors --raw <print-PP output> --out <prefix>.PP.txt
+```
+
+Adds the header row and the 1-based position column to a raw tronko `print-PP` file (four tab-separated probabilities per line), the format `phylobc call` and `error_estimate` read. It writes a new file and never edits the raw one; already formatted input is rejected. The corrected priors come from `error_estimate` (see `docs/error_estimate.md`), run on the formatted file.
+
 ## Base calling
 
 ```

@@ -6,11 +6,9 @@ tronko prior under three prior-scaling conditions (MLE-corrected, 0.001,
 LL_val, PP_val (*_val are log10 values).
 """
 
-import os
-import tempfile
-
 import numpy as np
 
+from phylobc.fileio import atomic_write
 from phylobc.indexing import ground_truth_start, on_reference, reference_columns
 from phylobc.pileup import BASES, read_likelihoods, strip_read_markers
 
@@ -136,29 +134,17 @@ def write_calls(out_prefix, label, pileup_dict,
                 ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly, prior_scaling=PRIOR_SCALING):
     """Write one complete call file (header + rows) per condition; return their paths.
 
-    Each file is written to a temporary file in the same directory and then
-    renamed, so an interrupted run never leaves a partial call file, and a
-    rerun replaces the previous output instead of appending to it.
+    Each file is written whole (see fileio.atomic_write): an interrupted run
+    never leaves a partial call file, and a rerun replaces the previous output
+    instead of appending to it.
     """
-    out_dir = os.path.dirname(out_prefix) or "."
-    os.makedirs(out_dir, exist_ok=True)
     written = []
     for c_name in prior_scaling:
         final = output_path(out_prefix, c_name)
-        fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=os.path.basename(final) + ".", suffix=".tmp")
-        try:
-            with os.fdopen(fd, 'w') as f:
-                f.write(CALL_HEADER + '\n')
-                for row in call_rows(label, pileup_dict, c_name,
-                                     ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly):
-                    f.write(row + '\n')
-            umask = os.umask(0)
-            os.umask(umask)
-            os.chmod(tmp, 0o666 & ~umask)  # mkstemp creates 0600; use the usual permissions
-            os.replace(tmp, final)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-            raise
+        with atomic_write(final) as f:
+            f.write(CALL_HEADER + '\n')
+            for row in call_rows(label, pileup_dict, c_name,
+                                 ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly):
+                f.write(row + '\n')
         written.append(final)
     return written
