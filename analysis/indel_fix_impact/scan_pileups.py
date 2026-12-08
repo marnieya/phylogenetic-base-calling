@@ -50,7 +50,7 @@ SUMMARY_FIELDS = [
     "old_not_subsequence_positions", "new_parser_errors",
     "lowercase_n_positions_written", "predicted_old_crash",
     "all_uninformative_written", "all_uninformative_gap_lookup_differs",
-    "last_ref_pos_covered",
+    "all_uninformative_gap_rule_affected", "last_ref_pos_covered",
 ] + [f"orig_rows_{c}" for c in CONDITIONS]
 
 DIFF_FIELDS = [
@@ -130,7 +130,7 @@ def scan_pileup(sample_dir, pileup, dataset, real_depths, orig_cache):
                   "swallowed_alt_bases_written", "swallowed_star_written",
                   "quals_mispaired_written", "quals_mispaired_different_value_written",
                   "lowercase_n_positions_written", "all_uninformative_written",
-                  "all_uninformative_gap_lookup_differs"):
+                  "all_uninformative_gap_lookup_differs", "all_uninformative_gap_rule_affected"):
             s[k] = "NA"
         s["predicted_old_crash"] = "NA"
     diffs = []
@@ -160,8 +160,12 @@ def scan_pileup(sample_dir, pileup, dataset, real_depths, orig_cache):
             if written and new and all(ch in UNINFORMATIVE for ch in new):
                 s["all_uninformative_written"] += 1
                 col = info["msa_dict_idx"][pos - 1]
-                if info["sub"][pos - 1] != info["sub"][col]:
+                looked_up, aligned = info["sub"][pos - 1], info["sub"][col]
+                if looked_up != aligned:
                     s["all_uninformative_gap_lookup_differs"] += 1
+                # the gap rule only checks for '-', so the output changes only if exactly one is a gap
+                if (looked_up == "-") != (aligned == "-"):
+                    s["all_uninformative_gap_rule_affected"] += 1
 
             if old == new and not n_lower:
                 continue

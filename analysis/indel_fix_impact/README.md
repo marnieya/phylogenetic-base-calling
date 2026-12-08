@@ -26,7 +26,7 @@ Measures how much two `call_bases.py` fixes change the preprint results:
 | original (preprint) | the cluster sample dirs and `all_calls_*` files | unchanged, **only read** |
 | preprint-2026 re-run | `$OUT/recalls/preprint2026_rerun/<sample>_files/` | `..._precise__PREPRINT2026_RERUN.txt` |
 | revised (fixed code) | `$OUT/recalls/revised/<sample>_files/` | `..._precise__REVISED.txt` |
-| revised concatenated | `$OUT/revised_concat/{real,sim}/` | `all_calls_pr_scaling<c>_precise__REVISED.txt` |
+| revised concatenated | `$OUT/revised_concat/{real,sim}/` | `all_calls_pr_scaling<c>_precise__REVISED.txt` (labels already in the original file) and `not_in_original_concat_pr_scaling<c>_precise__REVISED.txt` (re-called labels the original lacks) |
 
 `call_bases.py` writes next to its inputs. `recall.py` therefore runs it in a staging
 dir of symlinks to the original inputs, never linking the existing `*_prob_calls_*`
@@ -41,17 +41,29 @@ exists, because `call_bases.py` appends.
    compares old vs new parsing and records whether `call_bases.py` writes a row there
    (same MSA filters, GT != N). It also counts lowercase `n` reads at written positions
    (predicted crash) and the original row counts per condition. Two items that will
-   not be changed are only measured: written positions with only `*`/N reads where
-   the gap-rule lookup `subsample_assembly[pos-1]` reads a different MSA column, and
+   not be changed are only measured. The first is written positions with only `*`/N reads
+   where the gap-rule lookup `subsample_assembly[pos-1]` reads a different character than
+   the aligned column (`..._gap_lookup_differs`), and where exactly one of the two is `-`,
+   which is the only case that changes the output (`..._gap_rule_affected`). The second is
    whether the last reference position is covered.
    → `scan/pileup_summary.tsv`, `scan/position_diffs.tsv`
-2. **recall**, `recall.py`. Re-calls the affected pileups (changed written position or
-   predicted crash; `--select all` for everything) with both code versions.
-   → `recalls/`, `code/` (the exact two `call_bases.py` files used; commits in `recalls/manifest.json`)
+2. **recall**, `recall.py`. Re-calls pileups with both code versions. The default,
+   `--select affected,missing`, covers two kinds: *affected* pileups (a written position
+   parsed differently, or a predicted crash) and *missing* ones (callable, but with no rows
+   in an original per-sample call file). Each run's output, including any error, is in a
+   `.log` next to its call files; `--select all` re-calls everything.
+   → `recalls/` (`runs.tsv` has the exit code and reason for each run), `code/` (the exact
+   two `call_bases.py` files used; commits in `recalls/manifest.json`)
 3. **compare**, `compare_calls.py`. Compares original vs revised per row. It also checks
    that the preprint-2026 re-run reproduces the originals, so differences can be
    attributed to the fixes.
-   → `compare/summary.md`, `compare/per_pileup.tsv`, `compare/rows_changed.tsv`, `revised_concat/`
+   For missing pileups, `compare/missing_pileups.tsv` gives the exit codes, the last log
+   line of each run (why it failed) and their row count in the original concatenated
+   file. Labels not in the original concatenated file are kept out of
+   `revised_concat/all_calls_*__REVISED.txt`, so the summary diff in step 4 measures only
+   the fixes.
+   → `compare/summary.md`, `compare/per_pileup.tsv`, `compare/rows_changed.tsv`,
+   `compare/missing_pileups.tsv`, `revised_concat/`
 4. **summarize**, `summarize_metrics.py`. Recomputes the paper's crossover and
    coordinate CSVs from the original and from the revised concatenated files, using
    the same functions as the figure scripts but without plotting, and diffs them.
