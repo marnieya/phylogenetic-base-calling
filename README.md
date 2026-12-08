@@ -25,10 +25,12 @@ gcc -O2 -o src/error_estimate/error_estimate src/error_estimate/error_estimate.c
 ## Base calling
 
 ```
-phylobc call <sample>_piledup.txt <results_dir>/
+phylobc call --pileup <sample>_piledup.txt --msa <indexing_msa>.fasta \
+             --priors <prefix>.PP.txt --corrected-priors corrected.<prefix>.PP.txt \
+             --label <sample> --out-prefix <dir>/<sample>_prob_calls
 ```
 
-Reads the pileup, the indexing MSA and the tronko priors (`tronko_PP/`) in `<results_dir>`, and appends the calls for each prior-scaling condition to `<results_dir>/<sample>_prob_calls_pr_scaling<condition>_precise.txt`. Run `python -m phylobc call ...` if the package is not installed (with `src/` on `PYTHONPATH`).
+Writes one complete call file per prior-scaling condition (default `MLE,0.001,0.0`; set with `--conditions`): `<out-prefix>_pr_scaling<condition>_precise.txt`, with a header row and the columns `sample,pos,n_reads,GT,SA,PR,LL,PP,PR_val,LL_val,PP_val`. The indexing MSA has 3 records for a subsample (ground truth, reference, subsample assembly) or 2 at full depth (ground truth, reference). A rerun replaces the files. Without installing, run `python -m phylobc call ...` with `src/` on `PYTHONPATH`.
 
 ## Tests
 

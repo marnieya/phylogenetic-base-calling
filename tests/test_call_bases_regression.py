@@ -14,7 +14,8 @@ directory must look like:
         expected/
             <sample>_prob_calls_pr_scaling{MLE,0.001,0.0}_precise.txt
 
-expected/ holds output from the current call_bases.py. When a deliberate
+expected/ holds output from the current code (rows only; a header row is
+allowed and skipped). When a deliberate
 change alters the output, keep the previous expected files under another
 name (e.g. expected_preprint-2026/ for the tagged preprint code) and replace
 expected/ with the new output. Call columns (sample..PP) must match exactly. The three *_val columns are
@@ -64,19 +65,33 @@ def _pileup_name(inputs: Path) -> str:
 
 
 def _run_call_bases(workdir: Path, pileup: str) -> None:
-    # call_bases.py builds paths by string concatenation, so the directory
-    # argument needs its trailing slash.
+    prefix = pileup[: -len("_piledup.txt")]  # <sample>_<sub>
+    sample = prefix.split("_sub")[0]
     subprocess.run(
-        [*PHYLOBC_CALL, pileup, f"{workdir}/"],
+        [*PHYLOBC_CALL,
+         "--pileup", str(workdir / pileup),
+         "--msa", str(workdir / f"{prefix}_gt_ref_msa.fasta"),
+         "--priors", str(workdir / "tronko_PP" / f"{prefix}.PP.txt"),
+         "--corrected-priors", str(workdir / "tronko_PP" / f"corrected.{prefix}.PP.txt"),
+         "--label", prefix,
+         "--out-prefix", str(workdir / f"{sample}_prob_calls")],
         env=ENV,
         check=True,
         cwd=workdir,
     )
 
 
+HEADER = "sample,pos,n_reads,GT,SA,PR,LL,PP,PR_val,LL_val,PP_val"
+
+
 def _read_rows(path: Path):
+    """Rows of a call file; a header row, if present, is checked and skipped."""
     with open(path) as f:
-        return [line.rstrip("\n").split(",") for line in f]
+        lines = [line.rstrip("\n") for line in f]
+    if lines and lines[0].startswith("sample,"):
+        assert lines[0] == HEADER
+        lines = lines[1:]
+    return [line.split(",") for line in lines]
 
 
 def _values_close(a: str, b: str) -> bool:
@@ -90,7 +105,7 @@ def _values_close(a: str, b: str) -> bool:
 
 @pytest.fixture(scope="module")
 def call_bases_run(tmp_path_factory) -> Path:
-    """Run call_bases.py once on a copy of the fixture inputs; return the work dir."""
+    """Run phylobc call once on a copy of the fixture inputs; return the work dir."""
     fixture = _fixture_dir()
     workdir = tmp_path_factory.mktemp("regression_run")
     shutil.copytree(fixture / "inputs", workdir, dirs_exist_ok=True)

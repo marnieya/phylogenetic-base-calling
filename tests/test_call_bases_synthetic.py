@@ -5,7 +5,7 @@ ground-truth / reference / subsample-assembly alignment, tronko-style prior
 files, and a samtools-style pileup in which each covered position is one
 read-pileup scenario (see SCENARIOS). No real sequencing data is used.
 
-Expected values do not come from running call_bases.py. They come from an
+Expected values do not come from running phylobc. They come from an
 independent calculation (`_oracle`): per-read likelihoods from base
 qualities, the prior scaling (p + c/4) / (sum(p) + c), and the posterior
 computed in log10 space. Call columns must match exactly and the log10 value
@@ -31,13 +31,12 @@ PHYLOBC_CALL = [sys.executable, "-m", "phylobc", "call"]
 # run the package from src/ whether or not it is installed
 ENV = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(REPO / "src"), os.environ.get("PYTHONPATH")]))}
 
-# call_bases.py decides between the SRA and GISAID naming conventions by
-# looking for "SRR" in the pileup file name, so the synthetic sample needs it.
 SAMPLE = "SRRSYNTH"
 SUBSAMPLE = f"{SAMPLE}_sub1"
 BASES = "ACGT"
 REF = "ACGTACGTACGTACGTACGTACGTACGTAC"  # 30 bases, no alignment gaps
 CONDITIONS = ["MLE", "0.001", "0.0"]
+HEADER = "sample,pos,n_reads,GT,SA,PR,LL,PP,PR_val,LL_val,PP_val"
 
 # Default priors: the "uncorrected" file puts 0.55 on the reference base,
 # the "corrected" (MLE) file 0.85, so reads have to overcome a prior that
@@ -61,7 +60,7 @@ class Scenario:
     sa: Optional[str] = None  # subsample-assembly base, if different from gt
     const_prior: Optional[List[float]] = None  # overrides for this position
     mle_prior: Optional[List[float]] = None
-    expect_row: bool = True  # whether call_bases.py should write this position
+    expect_row: bool = True  # whether phylobc call should write this position
     known_issue: Optional[str] = None
 
 
@@ -162,10 +161,20 @@ def _write_inputs(workdir: Path, scenarios) -> str:
     return pileup
 
 
-def _run(workdir: Path, pileup: str) -> subprocess.CompletedProcess:
-    # call_bases.py builds paths by string concatenation: keep the trailing slash.
+def _call_args(workdir: Path, pileup: str, msa: Optional[str] = None, label: str = SUBSAMPLE) -> List[str]:
+    return [
+        "--pileup", str(workdir / pileup),
+        "--msa", str(workdir / (msa or f"{SUBSAMPLE}_gt_ref_msa.fasta")),
+        "--priors", str(workdir / "tronko_PP" / f"{SUBSAMPLE}.PP.txt"),
+        "--corrected-priors", str(workdir / "tronko_PP" / f"corrected.{SUBSAMPLE}.PP.txt"),
+        "--label", label,
+        "--out-prefix", str(workdir / f"{SAMPLE}_prob_calls"),
+    ]
+
+
+def _run(workdir: Path, pileup: str, extra: Optional[List[str]] = None, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [*PHYLOBC_CALL, pileup, f"{workdir}/"],
+        [*PHYLOBC_CALL, *_call_args(workdir, pileup, **kw), *(extra or [])],
         env=ENV,
         cwd=workdir,
         capture_output=True,
@@ -179,6 +188,7 @@ def _output_path(workdir: Path, condition: str) -> Path:
 
 def _read_output(workdir: Path, condition: str) -> List[List[str]]:
     with open(_output_path(workdir, condition)) as f:
+        assert f.readline().rstrip("\n") == HEADER
         return [line.rstrip("\n").split(",") for line in f]
 
 
@@ -195,7 +205,7 @@ def _rows_by_pos(workdir: Path, condition: str) -> Dict[int, List[str]]:
 def main_run(tmp_path_factory) -> Path:
     workdir = tmp_path_factory.mktemp("synthetic")
     result = _run(workdir, _write_inputs(workdir, SCENARIOS))
-    assert result.returncode == 0, f"call_bases.py failed:\n{result.stderr}"
+    assert result.returncode == 0, f"phylobc call failed:\n{result.stderr}"
     return workdir
 
 
@@ -324,21 +334,70 @@ def test_lowercase_n_read_is_uninformative(tmp_path):
     """A reverse-strand N ('n') should be ignored, like an uppercase 'N'."""
     s = Scenario(16, ".....n", Q40 * 6, "lowercase n read")
     result = _run(tmp_path, _write_inputs(tmp_path, [s]))
-    assert result.returncode == 0, f"call_bases.py failed:\n{result.stderr[-2000:]}"
+    assert result.returncode == 0, f"phylobc call failed:\n{result.stderr[-2000:]}"
     row = _rows_by_pos(tmp_path, "MLE")[16]
     want = _oracle(s, "MLE")
     assert int(row[2]) == want["n_reads"]
     assert row[7] == want["PP"] and _close(row[10], want["PP_val"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="call_bases.py appends to its output files, so a second run in the "
-    "same directory duplicates every row",
-)
 def test_rerun_does_not_duplicate_rows(tmp_path):
     pileup = _write_inputs(tmp_path, SCENARIOS)
     assert _run(tmp_path, pileup).returncode == 0
-    first = len(_read_output(tmp_path, "MLE"))
+    first = _output_path(tmp_path, "MLE").read_text()
     assert _run(tmp_path, pileup).returncode == 0
-    assert len(_read_output(tmp_path, "MLE")) == first
+    assert _output_path(tmp_path, "MLE").read_text() == first
+    assert not list(tmp_path.glob("*.tmp")), "temporary files left behind"
+
+
+def test_full_depth_msa_uses_ground_truth_as_assembly(tmp_path):
+    """A 2-record indexing MSA (full depth): the SA column is the ground truth."""
+    pileup = _write_inputs(tmp_path, SCENARIOS)
+    lines = (tmp_path / f"{SUBSAMPLE}_gt_ref_msa.fasta").read_text().splitlines()
+    (tmp_path / f"{SAMPLE}_pwise_msa.fasta").write_text("\n".join(lines[:4]) + "\n")
+    result = _run(tmp_path, pileup, msa=f"{SAMPLE}_pwise_msa.fasta", label=f"{SAMPLE}_full")
+    assert result.returncode == 0, result.stderr[-2000:]
+    rows = _read_output(tmp_path, "MLE")
+    assert rows
+    assert all(r[0] == f"{SAMPLE}_full" and r[3] == r[4] for r in rows)
+
+
+@pytest.mark.parametrize("name", [
+    f"{SUBSAMPLE}_gt_ref_msa.fasta",                               # real subsample
+    "EPI_ISL_1_err_beta0.001.simulated_1x_cov_gt_ref_msa.fasta",  # simulated subsample
+    f"{SUBSAMPLE}_pwise_msa.fasta",                                # "sub" in the sample name
+])
+def test_two_record_msa_named_as_subsample_is_rejected(tmp_path, name):
+    """A subsample MSA without the subsample assembly must not be read as full depth."""
+    pileup = _write_inputs(tmp_path, SCENARIOS)
+    lines = (tmp_path / f"{SUBSAMPLE}_gt_ref_msa.fasta").read_text().splitlines()
+    (tmp_path / name).write_text("\n".join(lines[:4]) + "\n")
+    result = _run(tmp_path, pileup, msa=name)
+    assert result.returncode != 0
+    assert "subsample assembly is probably missing" in result.stderr
+    assert not _output_path(tmp_path, "MLE").exists()
+
+
+def test_conditions_subset_writes_only_those_files(tmp_path):
+    pileup = _write_inputs(tmp_path, SCENARIOS)
+    result = _run(tmp_path, pileup, extra=["--conditions", "0.0"])
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert _output_path(tmp_path, "0.0").exists()
+    assert not _output_path(tmp_path, "MLE").exists()
+    assert not _output_path(tmp_path, "0.001").exists()
+
+
+def test_mle_requires_corrected_priors(tmp_path):
+    pileup = _write_inputs(tmp_path, SCENARIOS)
+    args = _call_args(tmp_path, pileup)
+    i = args.index("--corrected-priors")
+    del args[i:i + 2]
+    result = subprocess.run([*PHYLOBC_CALL, *args], env=ENV, capture_output=True, text=True)
+    assert result.returncode != 0 and "--corrected-priors" in result.stderr
+
+
+def test_msa_with_wrong_record_count_is_rejected(tmp_path):
+    pileup = _write_inputs(tmp_path, SCENARIOS)
+    (tmp_path / "one_record.fasta").write_text(">only\nACGT\n")
+    result = _run(tmp_path, pileup, msa="one_record.fasta")
+    assert result.returncode != 0 and "2 or 3 records" in result.stderr

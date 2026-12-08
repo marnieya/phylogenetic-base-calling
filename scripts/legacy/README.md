@@ -1,6 +1,6 @@
 # Legacy scripts (2026 preprint)
 
-The shell scripts document how the data for the 2026 preprint was produced. They are not meant to be run as a pipeline and still use the paths of that time (e.g. `scripts/call_bases.py`, now the `phylobc call` command; the plotting and coverage scripts are now in `paper/`). The exact preprint code is at the `preprint-2026` tag.
+The shell scripts document how the data for the 2026 preprint was produced. They are not meant to be run as a pipeline and still use the paths of that time (e.g. `scripts/call_bases.py`, now the `phylobc call` command, which takes explicit input and output paths; the plotting and coverage scripts are now in `paper/`). The exact preprint code is at the `preprint-2026` tag.
 
 ```
 step0_run_all_steps.sh                # outlines how the shell scripts fit together

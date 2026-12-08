@@ -3,21 +3,42 @@
 Pileup and prior positions are 1-based positions on the reference (Wuhan-Hu-1).
 """
 
+import os
 
-def read_alignment(pileup_results_path, prefix, prefix_base):
-    """Return (ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly), MSA-aligned."""
-    if prefix != prefix_base:
-        with open(pileup_results_path + prefix + '_gt_ref_msa.fasta') as f:
-            gt_ref_msa = f.readlines()
-        ground_truth_assembly = gt_ref_msa[1].strip('\n') # the genome assembled from original reads
-        wh1_gisaid_msa_ref = gt_ref_msa[3].strip('\n') # the Wuhan-Hu-1 reference genome
+# File-name markers of a subsample indexing MSA (real: <SRR>_sub<d>_gt_ref_msa.fasta;
+# simulated: <EPI>_err_<beta>.simulated_<d>x_cov_gt_ref_msa.fasta).
+SUBSAMPLE_MSA_MARKERS = ("sub", "_gt_ref_msa")
+
+
+def read_indexing_msa(path):
+    """Return (ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly), MSA-aligned.
+
+    The indexing MSA is a single-line FASTA with either three records
+    (ground truth, Wuhan-Hu-1 reference, subsample assembly: a subsample) or
+    two (ground truth, reference: full depth, where the assembly being
+    evaluated is the ground truth itself).
+
+    A two-record MSA whose file name marks it as a subsample MSA (see
+    SUBSAMPLE_MSA_MARKERS) is rejected: the subsample assembly is probably
+    missing, and reading it as full depth would score the ground truth as SA.
+    """
+    with open(path) as f:
+        gt_ref_msa = f.readlines()
+    n_records = sum(line.startswith('>') for line in gt_ref_msa)
+    headers_ok = all(gt_ref_msa[k].startswith('>') for k in range(0, 2 * n_records, 2)) if len(gt_ref_msa) >= 2 * n_records else False
+    if n_records not in (2, 3) or not headers_ok:
+        raise ValueError(f"{path}: expected a single-line FASTA with 2 or 3 records, found {n_records} records")
+    name = os.path.basename(path)
+    if n_records == 2 and any(m in name for m in SUBSAMPLE_MSA_MARKERS):
+        raise ValueError(
+            f"{path}: the file name marks a subsample MSA but it has only 2 records "
+            f"(ground truth, reference); the subsample assembly is probably missing")
+    ground_truth_assembly = gt_ref_msa[1].strip('\n') # the genome assembled from original reads
+    wh1_gisaid_msa_ref = gt_ref_msa[3].strip('\n') # the Wuhan-Hu-1 reference genome
+    if n_records == 3:
         subsample_assembly = gt_ref_msa[5].strip('\n') # the genome assembled from subsampled reads
     else:
-        with open(pileup_results_path + prefix + '_pwise_msa.fasta') as f:
-            gt_ref_msa = f.readlines()
-        ground_truth_assembly = gt_ref_msa[1].strip('\n')
         subsample_assembly = gt_ref_msa[1].strip('\n')
-        wh1_gisaid_msa_ref = gt_ref_msa[3].strip('\n')
     return ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly
 
 

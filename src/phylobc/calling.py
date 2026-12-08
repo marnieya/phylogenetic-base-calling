@@ -6,12 +6,16 @@ tronko prior under three prior-scaling conditions (MLE-corrected, 0.001,
 LL_val, PP_val (*_val are log10 values).
 """
 
+import os
+import tempfile
+
 import numpy as np
 
 from phylobc.indexing import ground_truth_start, on_reference, reference_columns
 from phylobc.pileup import BASES, read_likelihoods, strip_read_markers
 
 PRIOR_SCALING = ["MLE", 0.001, 0.0]
+CALL_HEADER = "sample,pos,n_reads,GT,SA,PR,LL,PP,PR_val,LL_val,PP_val"
 
 
 def position_probabilities(q_list, ll_list_raw, prior, c, sub_base):
@@ -95,36 +99,66 @@ def call_pileup(pileup_path, ground_truth_assembly, wh1_gisaid_msa_ref, subsampl
     return pileup_dict
 
 
-def write_calls(pileup_results_path, prefix, prefix_base, pileup_dict,
-                ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly, prior_scaling=PRIOR_SCALING):
-    """Append one row per called position to each condition's output file."""
+def output_path(out_prefix, c_name):
+    """Call file for one prior-scaling condition: <out_prefix>_pr_scaling<condition>_precise.txt."""
+    return out_prefix + '_pr_scaling' + str(c_name) + '_precise.txt'
+
+
+def call_rows(label, pileup_dict, c_name, ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly):
+    """Yield one call-file row (without newline) per called position for one condition."""
     sa_nogaps = on_reference(subsample_assembly, wh1_gisaid_msa_ref)
     gt_nogaps = on_reference(ground_truth_assembly, wh1_gisaid_msa_ref)
     ref_nogaps = [ref for ref in wh1_gisaid_msa_ref if ref!="-"]
+    calls = pileup_dict.get(c_name, {})
 
+    for pos,(s, g, ref) in enumerate(zip(sa_nogaps, gt_nogaps, ref_nogaps)):
+        if g == "N": # if no call at full depth, skip
+            continue
+        pileup_pos = pos + 1
+        if pileup_pos not in calls:
+            # position not in the pileup; therefore we skip
+            continue
+        # position in the pileup; pileup dict contains scaled PR, LL, and PP
+        pileup_entry = calls[pileup_pos]
+        pileup_reads = len(pileup_entry[3])
+        (r,l,p) = (BASES[np.nanargmax(e)] if np.nanargmax(e) < 4 else "N" for e in [pileup_entry[0], pileup_entry[1], pileup_entry[2] ])
+        pr = np.log10(np.nanmax(pileup_entry[0])) if np.nanargmax(pileup_entry[0]) < 4 else np.nan
+        ll = np.nanmax(pileup_entry[1]) if np.nanargmax(pileup_entry[1]) < 4 else np.nan # already log-scale, no further log10
+        pp = np.log10(np.nanmax(pileup_entry[2])) if np.nanargmax(pileup_entry[2]) < 4 else np.nan
+        if (l == "N" and p == "N"):
+            # position in the pileup but has * (no reads)
+            continue
+        # compare methods only if a position was both: (1) in the pileup and (2) had reads
+        yield ','.join([label, str(pileup_pos), str(pileup_reads), g, s, r, l, p, str(pr), str(ll), str(pp)])
+
+
+def write_calls(out_prefix, label, pileup_dict,
+                ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly, prior_scaling=PRIOR_SCALING):
+    """Write one complete call file (header + rows) per condition; return their paths.
+
+    Each file is written to a temporary file in the same directory and then
+    renamed, so an interrupted run never leaves a partial call file, and a
+    rerun replaces the previous output instead of appending to it.
+    """
+    out_dir = os.path.dirname(out_prefix) or "."
+    os.makedirs(out_dir, exist_ok=True)
+    written = []
     for c_name in prior_scaling:
-        with open(pileup_results_path + prefix_base + '_prob_calls_pr_scaling' + str(c_name) + '_precise.txt', 'a') as f:
-            for pos,(s, g, ref) in enumerate(zip(sa_nogaps, gt_nogaps, ref_nogaps)):
-                if g == "N": # if no call at full depth, skip
-                    continue
-                pileup_pos = pos + 1
-                if pileup_pos not in pileup_dict[c_name]:
-                    # position not in the pileup; therefore we skip
-                    continue
-                # position in the pileup; pileup dict contains scaled PR, LL, and PP
-                pileup_entry = pileup_dict[c_name][pileup_pos]
-                pileup_reads = len(pileup_entry[3])
-                (r,l,p) = (BASES[np.nanargmax(e)] if np.nanargmax(e) < 4 else "N" for e in [pileup_entry[0], pileup_entry[1], pileup_entry[2] ])
-                pr = np.log10(np.nanmax(pileup_entry[0])) if np.nanargmax(pileup_entry[0]) < 4 else np.nan
-                ll = np.nanmax(pileup_entry[1]) if np.nanargmax(pileup_entry[1]) < 4 else np.nan # already log-scale, no further log10
-                pp = np.log10(np.nanmax(pileup_entry[2])) if np.nanargmax(pileup_entry[2]) < 4 else np.nan
-                if (l == "N" and p == "N"):
-                    # position in the pileup but has * (no reads)
-                    continue
-                # compare methods only if a position was both: (1) in the pileup and (2) had reads
-                if prefix == prefix_base:
-                    # only for the full datasets
-                    f.write(','.join([prefix + "_full", str(pileup_pos), str(pileup_reads), g, s, r, l, p, str(pr), str(ll), str(pp)]) + '\n')
-                else:
-                    # for the subsamples
-                    f.write(','.join([prefix, str(pileup_pos), str(pileup_reads), g, s, r, l, p, str(pr), str(ll), str(pp)]) + '\n')
+        final = output_path(out_prefix, c_name)
+        fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=os.path.basename(final) + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, 'w') as f:
+                f.write(CALL_HEADER + '\n')
+                for row in call_rows(label, pileup_dict, c_name,
+                                     ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly):
+                    f.write(row + '\n')
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)  # mkstemp creates 0600; use the usual permissions
+            os.replace(tmp, final)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
+        written.append(final)
+    return written

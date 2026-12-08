@@ -1,12 +1,15 @@
-"""Command line: `phylobc call <sample>_piledup.txt <results_dir>/`.
+"""Command line.
 
-`call` reads <results_dir>/<sample>_piledup.txt, the indexing MSA
-(<prefix>_gt_ref_msa.fasta for a subsample, <prefix>_pwise_msa.fasta at full
-depth) and the tronko priors in <results_dir>/tronko_PP/ (<prefix>.PP.txt and
-corrected.<prefix>.PP.txt), and appends one row per called position to
-<results_dir>/<sample>_prob_calls_pr_scaling<condition>_precise.txt for each
-prior-scaling condition. The header row is not written; paths are joined by
-string concatenation, so <results_dir> needs its trailing slash.
+    phylobc call --pileup P --msa M --priors PP --corrected-priors CPP
+                 --label L --out-prefix O [--conditions MLE,0.001,0.0]
+
+`call` reads one pileup, its indexing MSA (3 records for a subsample:
+ground truth, reference, subsample assembly; 2 for full depth: ground truth,
+reference) and the tronko priors, and writes one complete call file per
+prior-scaling condition, <out-prefix>_pr_scaling<condition>_precise.txt, with
+a header row and one row per called position. --label fills the `sample`
+column. The MLE condition uses the corrected priors; the numeric conditions
+scale the uncorrected priors.
 """
 
 import os
@@ -16,35 +19,62 @@ os.environ["MKL_NUM_THREADS"] = '4'
 
 import argparse
 
-from phylobc.calling import call_pileup, write_calls
-from phylobc.indexing import read_alignment
-from phylobc.naming import parse_sample_names
+from phylobc.calling import PRIOR_SCALING, call_pileup, write_calls
+from phylobc.indexing import read_indexing_msa
 from phylobc.priors import read_priors
 
 
-def call(pileup_file, pileup_results_path):
-    prefix, prefix_base = parse_sample_names(pileup_file)
-    ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly = read_alignment(
-        pileup_results_path, prefix, prefix_base)
-    const_bases_prior_dict = read_priors(pileup_results_path + "/tronko_PP/" + prefix + ".PP.txt")
-    mle_bases_prior_dict = read_priors(pileup_results_path + "/tronko_PP/corrected." + prefix + ".PP.txt")
+def parse_conditions(text):
+    """'MLE,0.001,0.0' -> ['MLE', 0.001, 0.0]."""
+    conditions = []
+    for item in text.split(','):
+        item = item.strip()
+        if item == "MLE":
+            conditions.append("MLE")
+        else:
+            try:
+                conditions.append(float(item))
+            except ValueError:
+                raise argparse.ArgumentTypeError(f"condition must be MLE or a number, got {item!r}")
+    if not conditions or len(set(map(str, conditions))) != len(conditions):
+        raise argparse.ArgumentTypeError(f"conditions must be non-empty and distinct, got {text!r}")
+    return conditions
 
-    pileup_dict = call_pileup(pileup_results_path + pileup_file,
+
+def call(pileup, msa, priors, corrected_priors, label, out_prefix, conditions=PRIOR_SCALING):
+    ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly = read_indexing_msa(msa)
+    const_bases_prior_dict = read_priors(priors) if any(c != "MLE" for c in conditions) else {}
+    mle_bases_prior_dict = read_priors(corrected_priors) if "MLE" in conditions else {}
+
+    pileup_dict = call_pileup(pileup,
                               ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly,
-                              const_bases_prior_dict, mle_bases_prior_dict)
-    write_calls(pileup_results_path, prefix, prefix_base, pileup_dict,
-                ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly)
+                              const_bases_prior_dict, mle_bases_prior_dict, prior_scaling=conditions)
+    return write_calls(out_prefix, label, pileup_dict,
+                       ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly, prior_scaling=conditions)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="phylobc", description="Phylogenetically informed base calling.")
     sub = parser.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("call", help="call bases from one pileup (paper call-file format)")
-    p.add_argument("pileup_file", help="pileup file name, relative to results_dir (<sample>_piledup.txt)")
-    p.add_argument("results_dir", help="directory with the pileup, indexing MSA and tronko_PP/ (with trailing slash)")
+    p = sub.add_parser("call", help="call bases from one pileup (paper call-file format)",
+                       description=__doc__.split("\n\n", 2)[2], formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--pileup", required=True, help="samtools pileup of the reads against the reference")
+    p.add_argument("--msa", required=True, help="indexing MSA (single-line FASTA, 2 or 3 records)")
+    p.add_argument("--priors", help="uncorrected tronko PP file (<prefix>.PP.txt); required for numeric conditions")
+    p.add_argument("--corrected-priors", help="error_estimate-corrected PP file; required for the MLE condition")
+    p.add_argument("--label", required=True, help="value of the `sample` column, e.g. SRR26069290_sub20")
+    p.add_argument("--out-prefix", required=True, help="output path prefix; files are <prefix>_pr_scaling<c>_precise.txt")
+    p.add_argument("--conditions", type=parse_conditions, default=PRIOR_SCALING,
+                   help="comma-separated prior-scaling conditions (default: MLE,0.001,0.0)")
     args = parser.parse_args(argv)
     if args.command == "call":
-        call(args.pileup_file, args.results_dir)
+        if "MLE" in args.conditions and not args.corrected_priors:
+            parser.error("--corrected-priors is required for the MLE condition")
+        if any(c != "MLE" for c in args.conditions) and not args.priors:
+            parser.error("--priors is required for numeric prior-scaling conditions")
+        for path in call(args.pileup, args.msa, args.priors, args.corrected_priors,
+                         args.label, args.out_prefix, args.conditions):
+            print(path)
 
 
 if __name__ == "__main__":
