@@ -7,3 +7,6 @@ __pycache__/
 
 # plotting caches (rebuilt with --rebuild-*)
 *.pkl
+
+# pytest
+.pytest_cache/
