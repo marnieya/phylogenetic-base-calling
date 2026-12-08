@@ -1,28 +1,31 @@
-Note: Shell scripts document how the data was manipulated, but are not meant to be executed as a pipeline at the moment. 
+# phylogenetic-base-calling
 
-### Script reference tree
+Phylogenetically informed base calling: uses a phylogenetic placement of an assembly (tronko priors) together with the reads to call bases at positions where the standard assembly is uncertain.
 
-```
-step0_run_all_steps.sh                # outlines how the shell scripts fit together
-├─ step1_sra_to_fastq.sh              # download/prepare real SRA reads
-├─ step1_gisaid_to_fastq.sh           # simulate reads from GISAID genomes
-├─ step2_fastq_to_ubam.sh             # fastq -> UBAM (can be modified/uncommented to handle real, simulated, and sub20 replicates)
-├─ get_subsample_n_reads.py           # compute read counts for each subsampling depth
-├─ step3_call_bases_from_pileup.sh
-│   └─ call_bases.py                  # per-position base calling from pileups
-├─ python plot_main_figures.py        # main ROC-like curves/coverage-analysis figures
-├─ python plot_supp_figures.py        # supplemental figures
-└─ ./aggregate_coverage.sh {real|reps|sim} <dir>   # has to be run three times, once per data source
-```
+The code is being reorganized into an installable tool and Snakemake workflows; the layout below is the target, and some folders are not filled yet.
 
-`scripts/legacy/` holds the earlier all-in-one plotting scripts (`plot_roc.py`, `plot_roc_simulated.py`, `probgen_plot_roc.py`). They are not imported by the current scripts and are kept for reference.
-
-#### Plotting dependencies
+## Layout
 
 ```
-plot_main_figures.py  ─┬─> roc_real_data.py ─┬─> compare_nucleotides.py
-plot_supp_figures.py  ─┤                     └─> plot_common.py
-                        ├─> roc_sim_data.py  ───> compare_nucleotides.py, plot_common.py
-                        ├─> coverage_data.py ───> plot_common.py
-                        └─> plot_main_figures.py   (plot_supp_figures.py only)
+src/phylobc/          the tool (installable package)
+src/error_estimate/   error_estimate.c: corrects tronko priors for sequencing error (docs/error_estimate.md)
+paper/                code for the paper's evaluation and figures; not part of the installed package
+scripts/legacy/       the shell scripts used for the 2026 preprint, kept for provenance
+tests/                pytest suite
+docs/                 tool documentation
 ```
+
+## Install
+
+```
+pip install -e ".[test]"
+gcc -O2 -o src/error_estimate/error_estimate src/error_estimate/error_estimate.c -lm
+```
+
+## Tests
+
+```
+pytest
+```
+
+The regression test compares output on a real sample to known-good output. Real data is not in the repo: the test reads it from `$PHYLOBC_REGRESSION_DATA` and is skipped when that is unset.

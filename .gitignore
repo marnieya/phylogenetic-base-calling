@@ -10,3 +10,9 @@ __pycache__/
 
 # pytest
 .pytest_cache/
+
+# packaging and builds
+*.egg-info/
+build/
+dist/
+src/error_estimate/error_estimate

@@ -1,4 +1,4 @@
-"""Regression test for scripts/call_bases.py on real data (runs locally only).
+"""Regression test for src/phylobc/call_bases.py on real data (runs locally only).
 
 Real sequencing data is not distributed with this repository, so this test
 reads its fixture from a local directory named by the environment variable
@@ -35,7 +35,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-CALL_BASES = REPO / "scripts" / "call_bases.py"
+CALL_BASES = REPO / "src" / "phylobc" / "call_bases.py"
 CONDITIONS = ["MLE", "0.001", "0.0"]
 N_CALL_COLS = 8  # sample, pos, n_reads, GT, SA, PR, LL, PP
 REL_TOL = 1e-9

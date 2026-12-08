@@ -1,11 +1,11 @@
-"""Unit tests for individual functions in scripts/call_bases.py."""
+"""Unit tests for individual functions in src/phylobc/call_bases.py."""
 
 import importlib.util
 from pathlib import Path
 
 import pytest
 
-_PATH = Path(__file__).resolve().parent.parent / "scripts" / "call_bases.py"
+_PATH = Path(__file__).resolve().parent.parent / "src" / "phylobc" / "call_bases.py"
 _spec = importlib.util.spec_from_file_location("call_bases", _PATH)
 call_bases = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(call_bases)

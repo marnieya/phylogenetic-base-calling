@@ -1,4 +1,4 @@
-"""Unit tests for scripts/call_bases.py on a small synthetic dataset.
+"""Unit tests for src/phylobc/call_bases.py on a small synthetic dataset.
 
 Everything here is generated in the test: a 30-base toy genome, its
 ground-truth / reference / subsample-assembly alignment, tronko-style prior
@@ -26,7 +26,7 @@ from typing import Dict, List, Optional
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-CALL_BASES = REPO / "scripts" / "call_bases.py"
+CALL_BASES = REPO / "src" / "phylobc" / "call_bases.py"
 
 # call_bases.py decides between the SRA and GISAID naming conventions by
 # looking for "SRR" in the pileup file name, so the synthetic sample needs it.
