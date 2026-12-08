@@ -77,10 +77,9 @@ from plot_common import N_THRESHOLDS, _PP_MARKER, GENOME_LENGTH
 OUTPUT_DIR = "supp_figures"
 COVERAGE_CACHE_PATH = "plot_supp_coverage_cache.pkl"  # --rebuild-coverage to force re-read
 
-# Max columns for these grid figures -- matches replicate_acc_diff's column
-# count (both go through mainfig._make_row_grid with the same n_cols=3),
-# so this project's whole-genome/all-conditions supplemental figures share
-# the same panel size and column width as replicate_acc_diff.pdf. Rows grow
+# Max columns for these grid figures (through mainfig._make_row_grid with
+# n_cols=3), so this project's whole-genome/all-conditions supplemental
+# figures share the same panel size and column width. Rows grow
 # as needed to fit however many subsamples/depths are actually present --
 # unlike the fixed 2-column _1v5 figures.
 _ALL_GRID_N_COLS = 3
@@ -202,7 +201,7 @@ def _draw_sa_pp_panel_by_run(ax, sa_points, curves_by_condition, sa_color, condi
 
 def _finish_sa_pp_grid(fig, last_ax, legend_y, lfs, filename):
     """Shared legend + save step: bottom-anchored (mainfig._make_row_grid's
-    plain convention), matching replicate_acc_diff's width exactly. Every
+    plain convention), so the width matches the other row-grid figures. Every
     panel produces identically-labeled proxy handles (SA, PP per
     condition), so handles are pulled from whichever panel was drawn last."""
     handles, labels = last_ax.get_legend_handles_labels()
@@ -506,8 +505,7 @@ def _draw_coverage_sim(ax, depth_cols, error_rates, mean_by_error_depth):
     """Draws coverage_sim's content onto `ax`: color = depth, linestyle =
     error_rate, y = mean avg_depth across sample_ids at each position. Two
     independent legends (one per encoding, same convention the rest of
-    this project uses for dual color/marker encodings -- e.g.
-    replicate_acc_diff's CenterName color + replicate marker) rather than
+    this project uses for dual color/marker encodings) rather than
     one combined legend with an entry per (depth, error_rate) combination.
     Used by coverage_all as its "Simulated data" row (no standalone
     sim-only coverage figure is produced)."""
@@ -594,8 +592,7 @@ def _draw_coverage_by_filter(axes, per_run_filter_depth, depth_groups=_COVERAGE_
     -- i.e. one summary value per (Run, filter_value, depth), not a
     per-position value, so a violin has as many points as there are Runs
     with data for that (filter_value, depth) combination. random.seed(42)
-    before jittering, same convention plot_main_figures.replicate_acc_diff
-    uses for its own x-jitter, so re-running reproduces the same layout.
+    before jittering, so re-running reproduces the same layout.
 
     Each panel keeps its own independent y-axis (no sharey= across panels,
     unlike this row's first version) -- the three depth-groups can sit at

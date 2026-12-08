@@ -13,7 +13,6 @@ forward here unchanged.
 """
 
 import csv
-import os
 import statistics
 from compare_nucleotides import compare_nucleotides
 from plot_common import (
@@ -79,17 +78,6 @@ SAMPLE_METADATA_PATH = "sample_sequencing_metadata.csv"  # columns: Run, CenterN
 FILTER_METADATA_PATH = "position_masks_metadata.csv"     # columns: pos, FILTER
 GENE_METADATA_PATH   = "position_regions_metadata.csv"   # columns: pos, gene_region, gene_region_length
 
-# Replicate data (sub20 only). Same 11-column format as the main CONDITIONS files
-# and living in their own subdirectory, but prefixed "all_prob_calls_" rather than
-# "all_calls_". A pr_scaling=0.001 replicate file also exists there, but is
-# intentionally not read/used for now. Replicates are embedded in the `sample`
-# field (e.g. "SRR30176165_sub20_rep3"). See read_replicate_data().
-REPLICATE_DIR = "sub20_only"
-REPLICATE_CONDITIONS = {
-    k: v.replace("all_calls_", "all_prob_calls_")
-    for k, v in CONDITIONS.items() if k in ("pr_scaling=0.0", "pr_scaling=MLE")
-}
-REPLICATE_SUBSAMPLE = "sub20"
 
 
 # ---------------------------------------------------------------------------
@@ -388,107 +376,6 @@ def read_mle_per_position_diffs(filepath, pos_gene, mle_mode_t_idx):
         print(f"  WARNING: skipped {skipped} malformed rows in {filepath}")
 
     return pos_run_diffs
-
-
-# ---------------------------------------------------------------------------
-# Replicate data read (sub20-only replicate call files)
-# ---------------------------------------------------------------------------
-
-def read_replicate_data(pos_gene):
-    """
-    Reads the sub20-only replicate call files (one per condition in
-    REPLICATE_CONDITIONS, living in REPLICATE_DIR, same 11-column format and
-    filename as the corresponding main condition file). Replicates are embedded
-    in the `sample` field, e.g. "SRR30176165_sub20_rep3" -> run="SRR30176165",
-    subsample="sub20", replicate="rep3" (split on "_": first part = run, last
-    part = replicate). Rows are restricted to subsample == REPLICATE_SUBSAMPLE
-    and n_reads > 0.
-
-    Returns
-    -------
-    gene_rep_stats     : [condition][gene][n_reads_cat]["SA"|"PP"][(run, replicate)] -> [acc_sum, cr_sum, n]
-    gene_rep_thr_stats : [condition][gene][n_reads_cat][t_idx][(run, replicate)]      -> [acc_sum, cr_sum, n]
-        Conditions with no file present in REPLICATE_DIR are simply absent from
-        both dicts.
-    """
-    gene_rep_stats     = {}
-    gene_rep_thr_stats = {}
-
-    for condition, basename in REPLICATE_CONDITIONS.items():
-        filepath = os.path.join(REPLICATE_DIR, basename)
-        if not os.path.exists(filepath):
-            print(f"read_replicate_data: {filepath} not found, skipping {condition}.")
-            continue
-
-        gs  = gene_rep_stats[condition]     = {}
-        gts = gene_rep_thr_stats[condition] = {}
-        print(f"Reading {filepath} for replicate data ...")
-
-        with open(filepath, newline="") as f:
-            reader = csv.reader(f)
-            next(reader)  # skip header
-
-            skipped = 0
-            for row in reader:
-                if len(row) != 11 or any(field == "" for field in row):  # TODO: remove once file corruption is resolved
-                    skipped += 1
-                    continue
-                try:  # TODO: remove once file corruption is resolved
-                    sample  = row[0]
-                    pos     = int(float(row[1]))
-                    n_reads = int(float(row[2]))
-                    gt      = row[3]
-                    sa      = row[4]
-                    pp      = row[7]
-                    pp_val  = float(row[10])
-                except ValueError:
-                    skipped += 1
-                    continue
-
-                parts = sample.split("_")
-                if len(parts) < 3:
-                    skipped += 1
-                    continue
-                run, subsample, replicate = parts[0], parts[1], parts[-1]
-                if subsample != REPLICATE_SUBSAMPLE or n_reads <= 0:
-                    continue
-
-                gene_val = pos_gene.get(pos)
-                if gene_val is None:
-                    continue
-
-                nr_cat  = f"n_{n_reads}"
-                rep_key = (run, replicate)
-
-                sa_acc, sa_cr = compare_nucleotides(sa, gt)
-                pp_acc, pp_cr = compare_nucleotides(pp, gt)
-
-                if gene_val not in gs:
-                    gs[gene_val]  = {}
-                    gts[gene_val] = {}
-                if nr_cat not in gs[gene_val]:
-                    gs[gene_val][nr_cat]  = {"SA": {}, "PP": {}}
-                    gts[gene_val][nr_cat] = [{} for _ in range(N_THRESHOLDS)]
-
-                bucket = gs[gene_val][nr_cat]
-                if rep_key not in bucket["SA"]:
-                    bucket["SA"][rep_key] = _new_method_acc()
-                _add_score(bucket["SA"][rep_key], sa_acc, sa_cr)
-                if rep_key not in bucket["PP"]:
-                    bucket["PP"][rep_key] = _new_method_acc()
-                _add_score(bucket["PP"][rep_key], pp_acc, pp_cr)
-
-                thr_list = gts[gene_val][nr_cat]
-                for t_idx in range(N_THRESHOLDS):
-                    if pp_val > THRESHOLDS_LOG10[t_idx]:
-                        if rep_key not in thr_list[t_idx]:
-                            thr_list[t_idx][rep_key] = _new_method_acc()
-                        _add_score(thr_list[t_idx][rep_key], pp_acc, pp_cr)
-
-        if skipped:
-            print(f"  WARNING: skipped {skipped} malformed rows in {filepath}")
-
-    return gene_rep_stats, gene_rep_thr_stats
 
 
 # ---------------------------------------------------------------------------

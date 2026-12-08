@@ -18,7 +18,7 @@ import argparse
 
 from phylobc.calling import call_pileup, write_calls
 from phylobc.indexing import read_alignment
-from phylobc.naming import parse_sample_names, prior_id
+from phylobc.naming import parse_sample_names
 from phylobc.priors import read_priors
 
 
@@ -26,9 +26,8 @@ def call(pileup_file, pileup_results_path):
     prefix, prefix_base = parse_sample_names(pileup_file)
     ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly = read_alignment(
         pileup_results_path, prefix, prefix_base)
-    pid = prior_id(prefix)
-    const_bases_prior_dict = read_priors(pileup_results_path + "/tronko_PP/" + pid + ".PP.txt")
-    mle_bases_prior_dict = read_priors(pileup_results_path + "/tronko_PP/corrected." + pid + ".PP.txt")
+    const_bases_prior_dict = read_priors(pileup_results_path + "/tronko_PP/" + prefix + ".PP.txt")
+    mle_bases_prior_dict = read_priors(pileup_results_path + "/tronko_PP/corrected." + prefix + ".PP.txt")
 
     pileup_dict = call_pileup(pileup_results_path + pileup_file,
                               ground_truth_assembly, wh1_gisaid_msa_ref, subsample_assembly,

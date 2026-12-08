@@ -7,44 +7,35 @@ modules also back plot_supp_figures.py, which additionally imports this
 module directly to reuse its _make_row_grid/_add_row_labels layout helpers
 and its two pickle caches (REAL_CACHE_PATH, SIMS_CACHE_PATH).
 
-Produces 6 plot files plus one CSV, all written to OUTPUT_DIR
+Produces 5 plot files plus one CSV, all written to OUTPUT_DIR
 ("main_figures/"): sa_pp_1v5.pdf, sim_sa_pp_1v5.pdf,
 sample_metadata_1v5.pdf, quality_flag_1v5.pdf, gene_region_1v5.pdf,
-replicate_acc_diff.pdf, pp_sa_crossover_callrate.csv (the call-rate-based
+pp_sa_crossover_callrate.csv (the call-rate-based
 crossover -- see roc_real_data.find_pp_sa_crossover; its accuracy-based
 counterpart, pp_sa_crossover_accuracy.csv, is produced by
 plot_supp_figures.py instead).
 
 See plot_roc.py / plot_roc_simulated.py (left untouched) for the full history
 and every other plot function these were extracted from — including
-gene_acc_diff_kde, dropped from this script since replicate_acc_diff now
-covers essentially the same structural/nonstructural-by-center comparison;
-gene_acc_diff_kde is still fully defined and documented in plot_roc.py if
-needed again.
+gene_acc_diff_kde (still fully defined and documented in plot_roc.py).
 
-Caching: three independent pickle caches, one per data source, each with its
+Caching: two independent pickle caches, one per data source, each with its
 own rebuild flag — since each data source feeds a disjoint subset of the
 figures above and reading the underlying call files is slow:
   --rebuild-real : re-reads the three main subsampled call files
                    (CONDITIONS in roc_real_data.py) -> sa_pp_1v5,
-                   sample_metadata_1v5, quality_flag_1v5, gene_region_1v5,
-                   and (via mle_mode_t_idx/all_genes) replicate_acc_diff.
-  --rebuild-reps : re-reads the sub20_only replicate call files
-                   -> replicate_acc_diff.
+                   sample_metadata_1v5, quality_flag_1v5, gene_region_1v5.
   --rebuild-sims : re-reads the three simulated call files
                    (CONDITIONS in roc_sim_data.py) -> sim_sa_pp_1v5.
-  --rebuild      : shorthand for all three of the above at once.
-Pass any combination of the three individual flags to rebuild just those.
+  --rebuild      : shorthand for both of the above at once.
+Pass either individual flag to rebuild just that one.
 Metadata CSVs (sample/filter/gene) are always reloaded fresh — they're small.
 """
 
 import csv
 import os
 import pickle
-import random
-import re
 import sys
-from collections import defaultdict
 
 import matplotlib.pyplot as plt
 import matplotlib.cm as cm
@@ -91,17 +82,10 @@ _SA_PP_BLOCK_GAP_IN    = 0.7   # between stacked blocks (sim_sa_pp_1v5 only)
 _SA_PP_LEGEND_ANCHOR_X = 0.83  # just past _SA_PP_GRIDSPEC_RIGHT
 _SA_PP_WSPACE          = 0.24  # fraction of panel width, gap between columns
 
-# replicate_acc_diff: marker shapes cycled across replicate IDs (rep1, rep2,
-# ...), independent of CenterName's color encoding. 10 distinct shapes
-# covers the sub20_only replicate count seen in practice; if more replicates
-# ever appear, shapes repeat (color still disambiguates by CenterName).
-_REPLICATE_MARKERS = ["o", "s", "^", "v", "D", "P", "X", "*", "h", "<", ">", "p"]
-
 REAL_CACHE_PATH = "plot_main_real_cache.pkl"  # --rebuild-real to force re-read
-REPS_CACHE_PATH = "plot_main_reps_cache.pkl"  # --rebuild-reps to force re-read
 SIMS_CACHE_PATH = "plot_main_sims_cache.pkl"  # --rebuild-sims to force re-read
 
-OUTPUT_DIR = "main_figures"  # all 7 plot PDFs are written here
+OUTPUT_DIR = "main_figures"  # all plot PDFs are written here
 
 
 def _out(filename):
@@ -354,8 +338,8 @@ def _draw_sample_metadata_figure(stats, threshold_stats, run_metadata,
     primer_scheme, which read poorly — since each row just aggregates over
     every run sharing that one field's value, ignoring the other field. Only
     pr_scaling=MLE. Columns = plot_subsamples. Sizing comes from
-    _make_row_grid (shared with quality_flag_1v5/gene_region_1v5/
-    replicate_acc_diff) — every row's panel renders at exactly
+    _make_row_grid (shared with quality_flag_1v5/gene_region_1v5)
+    — every row's panel renders at exactly
     (_ROW_PANEL_WIDTH_IN, _ROW_PANEL_HEIGHT_IN) regardless of row/column
     count — but with its own right/bottom margins (_SAMPLE_METADATA_*):
     since the two rows carry different color encodings, they get two
@@ -525,8 +509,8 @@ def _draw_quality_flag_figure(mean_filter_stats, mean_filter_thr_stats,
     SA points hard to pick out among them), threaded together by a
     connecting line in the same color. One panel per subsample in
     plot_subsamples, arranged in a single row. Sizing comes from
-    _make_row_grid (shared with sample_metadata_1v5/gene_region_1v5/
-    replicate_acc_diff) — every panel renders at exactly
+    _make_row_grid (shared with sample_metadata_1v5/gene_region_1v5)
+    — every panel renders at exactly
     (_ROW_PANEL_WIDTH_IN, _ROW_PANEL_HEIGHT_IN) regardless of row/column
     count, so this figure's single row matches a row in any of its
     2-row siblings exactly, not just approximately. Every panel shares the
@@ -621,7 +605,7 @@ def quality_flag_1v5(mean_filter_stats, mean_filter_thr_stats):
 
 # ---------------------------------------------------------------------------
 # Shared structural/nonstructural row-grid label helper
-# (gene_region_1v5, replicate_acc_diff — both 2-row grids: row 0 = structural
+# (gene_region_1v5 — a 2-row grid: row 0 = structural
 # genes, row 1 = nonstructural, matching real.GENE_REGION_TYPES order)
 # ---------------------------------------------------------------------------
 
@@ -631,8 +615,7 @@ _GENE_TYPE_ROW_LABELS = [
 ]
 
 # Explicit inch-based panel sizing shared by every "categorical-comparison"
-# figure (sample_metadata_1v5, quality_flag_1v5, gene_region_1v5,
-# replicate_acc_diff), so a row's rendered panel comes out the same absolute
+# figure (sample_metadata_1v5, quality_flag_1v5, gene_region_1v5), so a row's rendered panel comes out the same absolute
 # size in every one of them regardless of how many rows or columns that
 # particular figure has. Plain tight_layout() cannot guarantee this: its
 # margins are computed per-figure from that figure's own content, and — less
@@ -782,8 +765,8 @@ def _draw_gene_region_figure(mean_gene_stats, mean_gene_thr_stats, all_genes,
     Rows are grouped by gene_region_type (structural / nonstructural), each
     labeled with a section header above it via _add_gene_type_row_labels.
     Columns = plot_subsamples, one panel per subsample. Sizing comes from
-    _make_row_grid (shared with sample_metadata_1v5/quality_flag_1v5/
-    replicate_acc_diff) — every row's panel renders at exactly
+    _make_row_grid (shared with sample_metadata_1v5/quality_flag_1v5)
+    — every row's panel renders at exactly
     (_ROW_PANEL_WIDTH_IN, _ROW_PANEL_HEIGHT_IN) regardless of row/column
     count. SA + PP
     on same panel. Color = gene region. Only pr_scaling=MLE. "other"
@@ -906,186 +889,6 @@ def gene_region_1v5(mean_gene_stats, mean_gene_thr_stats, all_genes):
     """
     _draw_gene_region_figure(mean_gene_stats, mean_gene_thr_stats, all_genes,
                               ["sub1", "sub5"], _out("gene_region_1v5.pdf"))
-
-
-# ---------------------------------------------------------------------------
-# replicate_acc_diff (real data, sub20_only replicates)
-# ---------------------------------------------------------------------------
-
-_GENE_ROW_ORDER = ["Spike", "Nucleocapsid", "Membrane", "Envelope"]
-
-
-def replicate_acc_diff(gene_rep_stats, gene_rep_thr_stats, all_genes,
-                        mle_mode_t_idx, run_metadata):
-    """
-    4×3 grid: rows = structural gene, in the fixed order _GENE_ROW_ORDER
-    (Spike, Nucleocapsid, Membrane, Envelope, top to bottom); columns =
-    CenterName (there happen to be 3) — one panel per (gene, CenterName)
-    combination. Nonstructural genes are excluded entirely (not just
-    "other") — replicate variability is concentrated in the structural
-    genes. This used to overlay all 3 centers by color within one panel per
-    gene (2×2); splitting centers out into their own columns instead (i)
-    cuts per-panel crowding roughly 3x and (ii) lets each (gene, center)
-    combination scale independently — see the "independent axes" note below
-    — since the point of this figure is to expose exactly how much gene- and
-    center-dependent replicate variability there is. pr_scaling=MLE only —
-    pr_scaling=0.0 replicate data still exists in gene_rep_stats/
-    gene_rep_thr_stats but is not plotted here. Sizing comes from
-    _make_row_grid (shared with sample_metadata_1v5/quality_flag_1v5/
-    gene_region_1v5) — every panel renders at exactly (_ROW_PANEL_WIDTH_IN,
-    _ROW_PANEL_HEIGHT_IN) regardless of row/column count.
-    Data comes from the sub20-only replicate call files (REPLICATE_CONDITIONS,
-    REPLICATE_DIR in roc_real_data.py), not the main condition files — see
-    read_replicate_data().
-
-    Output: replicate_acc_diff.pdf — y-axis: PP_thr minus SA accuracy.
-    (A call-rate analogue, replicate_cr_diff.pdf, used to exist here too, but
-    was dropped: since find_pp_sa_crossover now picks mle_mode_t_idx as the
-    most stringent threshold whose call rate still meets/exceeds SA's, PP's
-    call rate at that threshold is by construction always >= SA's, making a
-    call-rate diff plot uninformative.)
-
-    Each point is one (Run, replicate, n_reads_cat) observation within that
-    (gene, center) panel — replicates are not averaged together, each gets
-    its own point, distinguished by marker shape via _REPLICATE_MARKERS,
-    since replicate identity turned out to matter: see the sub20_only
-    replicate-duplication investigation. Color still encodes CenterName
-    (kept for visual continuity/scanning even though CenterName is also now
-    a column, at the user's request) via the same tab10 assignment used
-    elsewhere; every point within a column is therefore one color, with
-    marker shape distinguishing replicates within it. Plotted with
-    alpha=0.55 and a small random x jitter (n_reads is bucketed to a handful
-    of integer values, so multiple runs/replicates can still share the same
-    x — jitter and transparency together make overlapping points visible;
-    random.seed(42)).
-    x-axis : n_reads value (integer), jittered.
-    Color  : CenterName.
-    Marker : replicate ID (rep1, rep2, ...).
-    Row labels (gene names) come from _add_row_labels (shared with
-    gene_region_1v5/sample_metadata_1v5); column titles (CenterName) are set
-    on the top row only, matching every other _make_row_grid-based figure's
-    convention (e.g. gene_region_1v5's subsample column titles).
-    Each panel has its own independent x- and y-axis range — unlike the
-    single shared range this replaced, gene- and center-specific variability
-    is exactly what this figure is meant to expose, so forcing every panel
-    onto a common scale would hide it.
-    """
-    condition = "pr_scaling=MLE"
-    if condition not in gene_rep_stats or condition not in gene_rep_thr_stats:
-        print("replicate_acc_diff: no MLE replicate data available, skipping.")
-        return
-
-    plot_genes = [
-        g for g in _GENE_ROW_ORDER
-        if g in real.STRUCTURAL_GENES and g in all_genes and g in gene_rep_stats[condition]
-    ]
-    center_names = sorted({meta["CenterName"] for meta in run_metadata.values()})
-    if not plot_genes or not center_names or mle_mode_t_idx is None:
-        print("replicate_acc_diff: no replicate data available, skipping.")
-        return
-
-    random.seed(42)
-    sc  = 40
-    lfs = 8
-    x_jitter = 0.15
-
-    center_colors = {
-        c: cm.tab10.colors[i % len(cm.tab10.colors)] for i, c in enumerate(center_names)
-    }
-    color_handles = [
-        Line2D([0], [0], marker="o", color="w", markerfacecolor=center_colors[c],
-               markersize=lfs, label=c)
-        for c in center_names
-    ]
-
-    def _rep_sort_key(rep):
-        m = re.match(r"rep(\d+)$", rep)
-        return (0, int(m.group(1))) if m else (1, rep)
-
-    all_replicates = set()
-    gs_all = gene_rep_stats[condition]
-    for gene in plot_genes:
-        for method_dict in gs_all.get(gene, {}).values():
-            all_replicates.update(rep for _, rep in method_dict["SA"].keys())
-    replicate_labels = sorted(all_replicates, key=_rep_sort_key)
-    replicate_markers = {
-        rep: _REPLICATE_MARKERS[i % len(_REPLICATE_MARKERS)]
-        for i, rep in enumerate(replicate_labels)
-    }
-    marker_handles = [
-        Line2D([0], [0], marker=replicate_markers[rep], color="w",
-               markerfacecolor="gray", markeredgecolor="gray",
-               markersize=lfs, label=rep)
-        for rep in replicate_labels
-    ]
-
-    def _collect(gene, center):
-        """Return a list of (n_reads_val, diff, replicate) tuples: one point
-        per (run, replicate, n_reads_cat) belonging to a run at this
-        CenterName, accuracy diff (pr_scaling=MLE). Not averaged across
-        replicates -- each replicate is its own point (see marker shape)."""
-        points = []
-        gs  = gene_rep_stats[condition]
-        gts = gene_rep_thr_stats[condition]
-        if gene not in gs or gene not in gts:
-            return points
-        for nr_cat, method_dict in gs[gene].items():
-            n_reads_val = int(nr_cat[2:])
-            if nr_cat not in gts[gene]:
-                continue
-            thr_by_rep = gts[gene][nr_cat][mle_mode_t_idx]
-            for (run, rep), (acc_sum_sa, cr_sum_sa, n_total) in method_dict["SA"].items():
-                if run not in run_metadata or run_metadata[run]["CenterName"] != center:
-                    continue
-                if (run, rep) not in thr_by_rep:
-                    continue
-                acc_sum_pp, cr_sum_pp, n_passing = thr_by_rep[(run, rep)]
-                sa_val = acc_sum_sa / cr_sum_sa if cr_sum_sa > 0 else float("nan")
-                pp_val = acc_sum_pp / cr_sum_pp if cr_sum_pp > 0 else float("nan")
-                diff = pp_val - sa_val
-                if diff == diff:  # not NaN
-                    points.append((n_reads_val, diff, rep))
-        return points
-
-    n_rows, n_cols = len(plot_genes), len(center_names)
-    fig, axes, legend_y = _make_row_grid(n_rows, n_cols)
-
-    for row, gene in enumerate(plot_genes):
-        for col, center in enumerate(center_names):
-            ax = axes[row, col]
-            color = center_colors[center]
-            points = _collect(gene, center)
-            by_rep = defaultdict(lambda: ([], []))
-            for x, y, rep in points:
-                xs_j, ys = by_rep[rep]
-                xs_j.append(x + random.uniform(-x_jitter, x_jitter))
-                ys.append(y)
-            for rep, (xs_j, ys) in by_rep.items():
-                ax.scatter(xs_j, ys, color=color, marker=replicate_markers[rep],
-                           s=sc, alpha=0.55, linewidths=0)
-            ax.axhline(0, color="black", linewidth=0.8, linestyle="--")
-            if row == 0:
-                ax.set_title(center, fontsize=lfs + 1)
-            ax.set_xlabel("n_reads", fontsize=lfs)
-            ax.tick_params(labelsize=lfs - 1)
-            ax.ticklabel_format(useOffset=False)
-            if col == 0:
-                ax.set_ylabel("PP_thr − SA accuracy", fontsize=lfs)
-
-    _add_row_labels(fig, axes, lfs, plot_genes)
-    # Two independent legends (color=CenterName, marker=replicate) side by
-    # side under the panels, rather than one combined legend -- combining
-    # both encodings into a single handle set would need one entry per
-    # (CenterName, replicate) pair.
-    fig.legend(handles=color_handles, loc="upper center",
-               bbox_to_anchor=(0.28, legend_y), fontsize=lfs, ncol=1,
-               title="CenterName", title_fontsize=lfs)
-    fig.legend(handles=marker_handles, loc="upper center",
-               bbox_to_anchor=(0.72, legend_y), fontsize=lfs,
-               ncol=min(5, len(replicate_labels)),
-               title="Replicate", title_fontsize=lfs)
-    plt.savefig(_out("replicate_acc_diff.pdf"), bbox_inches="tight")
-    plt.close(fig)
 
 
 # ---------------------------------------------------------------------------
@@ -1327,7 +1130,6 @@ def write_sim_sa_pp_1v5_coords_csv(mean_stats, mean_thr_stats, filename=None):
 if __name__ == "__main__":
     rebuild_all = "--rebuild" in sys.argv
     rebuild_real = rebuild_all or "--rebuild-real" in sys.argv
-    rebuild_reps = rebuild_all or "--rebuild-reps" in sys.argv
     rebuild_sims = rebuild_all or "--rebuild-sims" in sys.argv
 
     # 1. Load metadata (small CSVs — always reloaded)
@@ -1412,27 +1214,7 @@ if __name__ == "__main__":
                 "mle_mode_t_idx":        mle_mode_t_idx,
             }, _f)
 
-    # 3. Replicate data (sub20_only/) — separate cache, independent files.
-    if not rebuild_reps and os.path.exists(REPS_CACHE_PATH):
-        print(f"Loading replicate cache from {REPS_CACHE_PATH} "
-              f"(use --rebuild-reps to force re-read) ...")
-        with open(REPS_CACHE_PATH, "rb") as _f:
-            _rep_cache = pickle.load(_f)
-        gene_rep_stats     = _rep_cache["gene_rep_stats"]
-        gene_rep_thr_stats = _rep_cache["gene_rep_thr_stats"]
-    else:
-        if rebuild_reps:
-            print("--rebuild-reps: re-reading replicate files ...")
-        gene_rep_stats, gene_rep_thr_stats = real.read_replicate_data(pos_gene)
-
-        print(f"Saving replicate cache to {REPS_CACHE_PATH} ...")
-        with open(REPS_CACHE_PATH, "wb") as _f:
-            pickle.dump({
-                "gene_rep_stats":     gene_rep_stats,
-                "gene_rep_thr_stats": gene_rep_thr_stats,
-            }, _f)
-
-    # 4. Simulated data — separate cache, independent files. Crossover isn't
+    # 3. Simulated data — separate cache, independent files. Crossover isn't
     #    computed here since sim_sa_pp_1v5 doesn't use it (unlike the real
     #    pipeline's mle_mode_t_idx dependency).
     if not rebuild_sims and os.path.exists(SIMS_CACHE_PATH):
@@ -1466,7 +1248,7 @@ if __name__ == "__main__":
                 "mean_thr_stats":  sim_mean_thr_stats,
             }, _f)
 
-    # 5. Plots
+    # 4. Plots
     sa_pp_1v5(mean_stats, mean_thr_stats)
     write_sa_pp_1v5_coords_csv(mean_stats, mean_thr_stats)
     sim_sa_pp_1v5(sim_mean_stats, sim_mean_thr_stats)
@@ -1474,4 +1256,3 @@ if __name__ == "__main__":
     sample_metadata_1v5(stats, threshold_stats, run_metadata)
     quality_flag_1v5(mean_filter_stats, mean_filter_thr_stats)
     gene_region_1v5(mean_gene_stats, mean_gene_thr_stats, all_genes)
-    replicate_acc_diff(gene_rep_stats, gene_rep_thr_stats, all_genes, mle_mode_t_idx, run_metadata)

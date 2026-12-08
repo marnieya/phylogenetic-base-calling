@@ -1,17 +1,15 @@
 """
-Coverage-data pipeline: reads the three aggregated coverage tables produced
+Coverage-data pipeline: reads the aggregated coverage tables produced
 by coverage_only/aggregate_coverage.sh (see coverage_only/CLAUDE.md for how
 those are built and their exact column layout) and computes the per-position
 summaries plot_supp_figures.py's coverage plots need. Plot-agnostic, same
 separation as roc_real_data.py / roc_sim_data.py.
 
-All three input files are large (real: ~2.4M rows / 81 Runs, sim: ~5.9M rows
-/ ~80 sample_ids x 3 error_rates, reps: ~23.9M rows / 800 (Run, replicate)
-samples), so reading is manual-split streaming rather than csv.reader/
-pandas, and the real/sim readers accumulate running (sum, count) per
-position rather than holding every Run's/sample's own value -- only the
-reps reader needs to keep every individual (Run, replicate) trace, since
-those are plotted unaveraged.
+Both input files are large (real: ~2.4M rows / 81 Runs, sim: ~5.9M rows
+/ ~80 sample_ids x 3 error_rates), so reading is manual-split streaming
+rather than csv.reader/pandas, and the readers accumulate running
+(sum, count) per position rather than holding every Run's/sample's own
+value.
 
 Assumes (not re-validated row by row) that every Run/sample contributes
 exactly one row per position 1..GENOME_LENGTH, matching how
@@ -32,9 +30,6 @@ from plot_common import GENOME_LENGTH
 COVERAGE_DIR = "coverage_only"
 REAL_COVERAGE_PATH = f"{COVERAGE_DIR}/all_coverage_plots_real.txt"
 SIM_COVERAGE_PATH  = f"{COVERAGE_DIR}/all_coverage_plots_sim.txt"
-REPS_COVERAGE_PATH = f"{COVERAGE_DIR}/all_coverage_plots_reps.txt"
-
-REP_SUBSAMPLE = "sub20"  # matches roc_real_data.REPLICATE_SUBSAMPLE
 
 # Canonical depth-column order -- real's is the superset (sim's depths are
 # a strict subset, sharing the same "avg_depth_<D>x" naming: sim never has
@@ -209,33 +204,3 @@ def read_real_coverage_by_filter(pos_filter, depth_cols, path=REAL_COVERAGE_PATH
             for filt, s in run_sums.items()
         }
     return mean_by_run_filter
-
-
-def sample_to_run(sample):
-    """'SRR26069013_sub20_rep3' -> 'SRR26069013' (strips the trailing
-    '_sub<REP_SUBSAMPLE>_rep<N>')."""
-    marker = f"_{REP_SUBSAMPLE}_rep"
-    idx = sample.rfind(marker)
-    return sample[:idx] if idx != -1 else sample
-
-
-def read_reps_coverage(path=REPS_COVERAGE_PATH):
-    """
-    Returns {sample: avg_depth_array}, one entry per (Run, replicate)
-    sample (e.g. "SRR26069013_sub20_rep3") -- NOT averaged across
-    replicates or Runs, since these are meant to be plotted individually.
-    avg_depth_array is an array('d') of length GENOME_LENGTH (index 0 =
-    pos 1); use sample_to_run() to recover the Run for CenterName lookup.
-    """
-    reps_by_sample = {}
-    with open(path) as f:
-        next(f)  # header
-        for line in f:
-            sample, pos, avg_depth = line.rstrip("\n").split("\t")
-            idx = int(pos) - 1
-            if not (0 <= idx < GENOME_LENGTH):
-                continue
-            if sample not in reps_by_sample:
-                reps_by_sample[sample] = array("d", [0.0]) * GENOME_LENGTH
-            reps_by_sample[sample][idx] = float(avg_depth)
-    return reps_by_sample

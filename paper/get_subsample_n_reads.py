@@ -1,4 +1,4 @@
-#!/home/marniella/miniconda3/bin/python
+#!/usr/bin/env python3
 
 import sys
 import json

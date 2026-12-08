@@ -2,7 +2,7 @@
 # Aggregates coverage_plot.txt files into combined tables. See CLAUDE.md in
 # this directory for output formats and the rationale behind each choice
 # here. Run from (or point at) the directory holding the per-Run/sample
-# *_files/ subdirectories: ./aggregate_coverage.sh [real|sim|reps|all] [dir]
+# *_files/ subdirectories: ./aggregate_coverage.sh [real|sim|all] [dir]
 set -euo pipefail
 
 mode="${1:-all}"
@@ -11,13 +11,10 @@ reads_dir="${reads_dir%/}/"
 
 out_real="${reads_dir}all_coverage_plots_real.txt"
 out_sim="${reads_dir}all_coverage_plots_sim.txt"
-out_reps="${reads_dir}all_coverage_plots_reps.txt"
 
 REAL_DEPTHS=(20 15 10 5 4 3 2 1 0.8 0.5 0.2 full)
 SIM_DEPTHS=(5 4 3 2 1 0.8 0.5 0.2)
 SIM_ERROR_RATES=(beta0.001 beta0.004 beta0.007)
-REP_DEPTH="20"
-REP_IDS=($(seq 1 10))
 
 _real_depth_file() {
     local dir="$1" sra="$2" d="$3"
@@ -122,31 +119,9 @@ aggregate_sim() {
     echo "Written ${out_sim} (${n_skipped} (sample_id, error_rate) combination(s) skipped for missing files)"
 }
 
-aggregate_reps() {
-    printf 'sample\tpos\tavg_depth\n' > "${out_reps}"
-
-    local n_skipped=0
-    for dir in "${reads_dir}"SRR*_files; do
-        [[ -d "${dir}" ]] || continue
-        local sra="${dir%_files}"; sra="${sra##*/}"
-
-        for i in "${REP_IDS[@]}"; do
-            local f="${dir}/${sra}_sub${REP_DEPTH}_rep${i}.coverage_plot.txt"
-            if [[ ! -f "${f}" ]]; then
-                echo "aggregate_reps: missing ${f}, skipping ${sra} rep${i}" >&2
-                n_skipped=$((n_skipped + 1))
-                continue
-            fi
-            cut -f2,3 "${f}" | sed "s/^/${sra}_sub${REP_DEPTH}_rep${i}\t/" >> "${out_reps}"
-        done
-    done
-    echo "Written ${out_reps} (${n_skipped} replicate file(s) skipped for missing files)"
-}
-
 case "${mode}" in
     real) aggregate_real ;;
     sim)  aggregate_sim ;;
-    reps) aggregate_reps ;;
-    all)  aggregate_real; aggregate_sim; aggregate_reps ;;
-    *)    echo "Usage: $0 [real|sim|reps|all] [dir]" >&2; exit 1 ;;
+    all)  aggregate_real; aggregate_sim ;;
+    *)    echo "Usage: $0 [real|sim|all] [dir]" >&2; exit 1 ;;
 esac

@@ -23,7 +23,3 @@ def parse_sample_names(pileup_file):
         prefix_base =  re.sub('.sim.+', '', prefix) # re.sub('_[0-9]*\.*[0-9]+x_cov.sim.+', '', prefix)
     return prefix, prefix_base
 
-
-def prior_id(prefix):
-    """Prefix of the tronko PP files for this pileup."""
-    return re.sub('_rep.*','',prefix)
