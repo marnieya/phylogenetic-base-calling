@@ -6,6 +6,8 @@
 # Stages, in order (each one can be rerun; finished units are skipped):
 #   preflight                 check tools, paths and inputs; build error_estimate
 #   real-mincov               real subsamples assembled at min_coverage 1 and 2 (SA only) + indexing MSAs
+#   real-resubsample          redo the subsampling of the runs in RESUB_SHEET (03-18 procedure) + uBAMs
+#   real-resub-assemble       their assemblies at min_coverage 1, 2 (SA only) and 3 (+ pileup, for tronko and calls)
 #   sim-art-simulate          ART MiSeq reads from the 70 GISAID genomes at the preprint depths
 #   sim-art-assemble          uBAM + assembly (bwa, min_coverage=0) + pileup + indexing MSA
 #   long-download             long-read runs from the sample sheet (SRA)
@@ -56,6 +58,9 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 # Real data: extra min_coverage settings for the SA curve (3 already exists)
 : "${MINCOVS:=1 2}"
 : "${REAL_SUB_ASSEMBLY_ARGS:=skip_mark_dupes=true}"
+# Runs whose subsampling is redone (RESUB_SHEET: Run,primer_scheme), at min_coverage 1, 2 and 3
+: "${RESUB_MINCOVS:=1 2 3}"
+: "${REAL_FASTQ_DIR:=${REAL_ORIG:-}}"     # full-depth FASTQs: <SRR>_files/fastq/<SRR>_{1,2}.fastq
 
 # ART: one MiSeq v3 profile; read layout of the custom simulation (215 bp pairs, 50 bp between mates)
 : "${ART_PROFILE:=MSv3}"
@@ -243,31 +248,100 @@ real_sheet_field() {   # real_sheet_field PREFIX COLUMN (2 = uBAM, 3 = primer BE
 }
 
 real_mincov_units() {
-    local prefix mc
+    local prefix mc resub
+    resub=$(resub_runs | tr '\n' ' ')
     real_sub_prefixes | while IFS= read -r prefix; do
+        if in_list "${prefix%%_sub*}" "$resub"; then continue; fi
         for mc in $MINCOVS; do echo "$prefix.mincov$mc"; done
     done
+}
+
+# assemble_real_sub PREFIX MIN_COVERAGE UBAM PRIMER_BED RUN_DIR DEST [pileup]
+# a real subsample assembled as in the preprint, with its indexing MSA against the preprint's ground truth
+assemble_real_sub() {
+    local prefix=$1 mc=$2 ubam=$3 bed=$4 rundir=$5 dest=$6 with_pileup=${7:-}
+    local srr=${prefix%%_sub*}
+    [ -f "$ubam" ] || die "uBAM not found: $ubam"
+    [ -f "$PRIMER_DIR/$bed" ] || die "primer BED not found: $PRIMER_DIR/$bed"
+    # shellcheck disable=SC2086
+    run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" \
+        reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" \
+        min_coverage="$mc" $REAL_SUB_ASSEMBLY_ARGS trim_coords_bed="$PRIMER_DIR/$bed"
+    collect_assembly "$rundir" "$dest" "$prefix" "$with_pileup"
+    build_msa "$dest/${prefix}_gt_ref_msa.fasta" "$REAL_ORIG/${srr}_files/$srr.fasta" "$dest/$prefix.fasta"
+    echo "called bases: $(n_called_bases "$dest/$prefix.fasta")"
+    cleanup_rundirs "$rundir"
 }
 
 real_mincov_unit() {
     local unit=$1
     local prefix=${unit%.mincov*} mc=${unit##*.mincov}
     local srr=${prefix%%_sub*}
-    local ubam bed dest rundir
-    ubam=$(real_sheet_field "$prefix" 2)
-    bed=$(real_sheet_field "$prefix" 3)
-    [ -f "$ubam" ] || die "uBAM not found: $ubam"
-    [ -f "$PRIMER_DIR/$bed" ] || die "primer BED not found: $PRIMER_DIR/$bed"
-    dest="$OUT/real_mincov/mincov$mc/${srr}_files"
-    rundir="$OUT/real_mincov/runs/${prefix}_mincov$mc"
-    # shellcheck disable=SC2086
-    run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" \
-        reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" \
-        min_coverage="$mc" $REAL_SUB_ASSEMBLY_ARGS trim_coords_bed="$PRIMER_DIR/$bed"
-    collect_assembly "$rundir" "$dest" "$prefix"
-    build_msa "$dest/${prefix}_gt_ref_msa.fasta" "$REAL_ORIG/${srr}_files/$srr.fasta" "$dest/$prefix.fasta"
-    echo "called bases: $(n_called_bases "$dest/$prefix.fasta")"
-    cleanup_rundirs "$rundir"
+    assemble_real_sub "$prefix" "$mc" "$(real_sheet_field "$prefix" 2)" "$(real_sheet_field "$prefix" 3)" \
+        "$OUT/real_mincov/runs/${prefix}_mincov$mc" "$OUT/real_mincov/mincov$mc/${srr}_files"
+}
+
+# ---------------------------------------------------------------------------
+# 1b) Runs whose subsampling is redone: read counts from the full-depth assembly's
+#     pipeline outputs (get_subsample_n_reads.py), as for the 03-18 subsample uBAMs
+
+resub_runs() { if [ -n "${RESUB_SHEET:-}" ]; then awk -F, 'NR > 1 && $1 != "" { print $1 }' "$RESUB_SHEET" | tr -d '\r'; fi; }
+
+resub_bed() { awk -F, -v r="$1" 'NR > 1 && $1 == r { print $2; exit }' "$RESUB_SHEET" | tr -d '\r'; }
+
+resub_subsample_units() {
+    local run d
+    resub_runs | while IFS= read -r run; do
+        for d in $REAL_SUB_DEPTHS; do echo "${run}_sub$d"; done
+    done
+}
+
+resub_subsample_unit() {
+    local prefix=$1
+    local srr=${prefix%_sub*} d=${prefix##*_sub}
+    local dir json r1 r2 n_pairs ubam
+    dir="$OUT/real_resub/${srr}_files"
+    json="$REAL_ORIG/${srr}_files/${srr}_assembly_outputs.json"
+    r1="$REAL_FASTQ_DIR/${srr}_files/fastq/${srr}_1.fastq"
+    r2="$REAL_FASTQ_DIR/${srr}_files/fastq/${srr}_2.fastq"
+    for f in "$json" "$r1" "$r2"; do [ -f "$f" ] || die "not found: $f"; done
+    mkdir -p "$dir/fastq"
+    n_pairs=$("$PYTHON" "$REPO/paper/get_subsample_n_reads.py" "$d" "$json")
+    "$SEQTK" sample -s"$SUBSAMPLE_SEED" "$r1" "$n_pairs" >"$dir/fastq/${prefix}_1.fq.tmp.$$"
+    "$SEQTK" sample -s"$SUBSAMPLE_SEED" "$r2" "$n_pairs" >"$dir/fastq/${prefix}_2.fq.tmp.$$"
+    mv "$dir/fastq/${prefix}_1.fq.tmp.$$" "$dir/fastq/${prefix}_1.fq"
+    mv "$dir/fastq/${prefix}_2.fq.tmp.$$" "$dir/fastq/${prefix}_2.fq"
+    fastq_to_ubam "$OUT/real_resub/runs/${prefix}_ubam" "$prefix" ILLUMINA \
+        "$dir/fastq/${prefix}_1.fq" "$dir/fastq/${prefix}_2.fq"
+    ubam=$(one_file "$OUT/real_resub/runs/${prefix}_ubam/out/unmapped_bam" "*.bam")
+    copy_to "$ubam" "$dir/$prefix.unmapped.bam"
+    printf 'prefix\tdepth\tread_pairs\tseed\tsource\n%s\t%s\t%s\t%s\t%s\n' \
+        "$prefix" "$d" "$n_pairs" "$SUBSAMPLE_SEED" "$json" >"$dir/fastq/${prefix}.subsample_params.tsv"
+    echo "read pairs: $n_pairs"
+    cleanup_rundirs "$OUT/real_resub/runs/${prefix}_ubam"
+}
+
+resub_assemble_units() {
+    local prefix mc
+    resub_subsample_units | while IFS= read -r prefix; do
+        [ -e "$STATE/real-resubsample/$prefix.done" ] || continue
+        for mc in $RESUB_MINCOVS; do echo "$prefix.mincov$mc"; done
+    done
+}
+
+# min_coverage 3 replaces the preprint subsample (pileup, priors, calls); 1 and 2 join real_mincov (SA only)
+resub_assemble_unit() {
+    local unit=$1
+    local prefix=${unit%.mincov*} mc=${unit##*.mincov}
+    local srr=${prefix%%_sub*} dir
+    dir="$OUT/real_resub/${srr}_files"
+    if [ "$mc" = 3 ]; then
+        assemble_real_sub "$prefix" "$mc" "$dir/$prefix.unmapped.bam" "$(resub_bed "$srr")" \
+            "$OUT/real_resub/runs/${prefix}_mincov$mc" "$dir" pileup
+    else
+        assemble_real_sub "$prefix" "$mc" "$dir/$prefix.unmapped.bam" "$(resub_bed "$srr")" \
+            "$OUT/real_resub/runs/${prefix}_mincov$mc" "$OUT/real_mincov/mincov$mc/${srr}_files"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -426,7 +500,14 @@ long_subsample_unit() {
 
 # assemblies that get tronko priors: <prefix><TAB><unit folder>
 placement_candidates() {
-    local prefix id d epi depth dir
+    local prefix id d epi depth dir run
+    resub_runs | while IFS= read -r run; do
+        for d in $REAL_SUB_DEPTHS; do
+            if [ -e "$STATE/real-resub-assemble/${run}_sub$d.mincov3.done" ]; then
+                printf '%s\t%s\n' "${run}_sub$d" "$OUT/real_resub/${run}_files"
+            fi
+        done
+    done
     if [ -n "${SIM_GENOMES:-}" ]; then
         sim_units | while IFS= read -r prefix; do
             sim_parse "$prefix"
@@ -530,7 +611,7 @@ call_unit() {
 
 stage_concat() {
     local ds c out files f
-    for ds in sim_art long_read; do
+    for ds in real_resub sim_art long_read; do
         [ -d "$OUT/$ds" ] || continue
         for c in $CONDITIONS; do
             out="$OUT/$ds/all_calls_pr_scaling${c}_precise.txt"
@@ -599,6 +680,31 @@ stage_preflight() {
             [ -f "$REAL_ORIG/${p%%_sub*}_files/${p%%_sub*}.fasta" ]; then n=$((n + 1)); fi
     done < <(real_sub_prefixes)
     echo "real-mincov: $total subsamples at depths [$REAL_SUB_DEPTHS] x min_coverage [$MINCOVS]; inputs (uBAM, primer BED, ground truth) present for $n"
+    if [ -n "${RESUB_SHEET:-}" ]; then
+        local run f ok
+        while IFS= read -r run; do
+            ok=1
+            for f in "$REAL_ORIG/${run}_files/${run}_assembly_outputs.json" "$REAL_ORIG/${run}_files/$run.fasta" \
+                     "${REAL_FASTQ_DIR:-?}/${run}_files/fastq/${run}_1.fastq" "${REAL_FASTQ_DIR:-?}/${run}_files/fastq/${run}_2.fastq" \
+                     "$PRIMER_DIR/$(resub_bed "$run")"; do
+                if [ ! -f "$f" ]; then echo "real-resubsample $run: not found: $f"; ok=0; fi
+            done
+            if [ "$ok" = 1 ]; then echo "real-resubsample $run: inputs present (depths [$REAL_SUB_DEPTHS], min_coverage [$RESUB_MINCOVS])"; fi
+        done < <(resub_runs)
+        # the subsampling formula should reproduce an existing subsample uBAM (first depth-20 row of the sheet)
+        local ctrl ubam expected got
+        ctrl=$(real_sub_prefixes | grep '_sub20$' | head -1)
+        if [ -n "$ctrl" ]; then
+            ubam=$(real_sheet_field "$ctrl" 2)
+            expected=$("$PYTHON" "$REPO/paper/get_subsample_n_reads.py" 20 "$REAL_ORIG/${ctrl%%_sub*}_files/${ctrl%%_sub*}_assembly_outputs.json")
+            got=$(( $("$SAMTOOLS" view -c "$ubam") / 2 ))
+            if [ "$expected" = "$got" ]; then
+                echo "read-count check on $ctrl: formula $expected pairs = uBAM $got pairs (same procedure as the sheet's uBAMs)"
+            else
+                echo "WARNING read-count check on $ctrl: formula $expected pairs, uBAM $got pairs: the redone subsamples would not match the sheet's procedure"
+            fi
+        fi
+    fi
     total=$(sim_genomes | wc -l | tr -d ' ')
     n=0
     while IFS= read -r g; do if [ -f "$SIM_ORIG/${g}_files/$g.fasta" ]; then n=$((n + 1)); fi; done < <(sim_genomes)
@@ -615,7 +721,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -623,6 +729,10 @@ main() {
         preflight)        stage_preflight ;;
         real-mincov)      require REAL_SUB_SHEET REAL_ORIG REF_FASTA REF_MSA PRIMER_DIR WDL_DIR
                           run_units real-mincov real_mincov_unit < <(real_mincov_units) ;;
+        real-resubsample) require RESUB_SHEET REAL_FASTQ_DIR REAL_ORIG WDL_DIR
+                          run_units real-resubsample resub_subsample_unit < <(resub_subsample_units) ;;
+        real-resub-assemble) require RESUB_SHEET REAL_ORIG REF_FASTA REF_MSA PRIMER_DIR WDL_DIR
+                          run_units real-resub-assemble resub_assemble_unit < <(resub_assemble_units) ;;
         sim-art-simulate) require SIM_GENOMES SIM_ORIG
                           run_units sim-art-simulate sim_simulate_unit < <(sim_units) ;;
         sim-art-assemble) require SIM_GENOMES SIM_ORIG REF_FASTA REF_MSA WDL_DIR

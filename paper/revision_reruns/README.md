@@ -19,17 +19,19 @@ Run in this order. Each stage can be rerun: finished units are skipped and faile
 
 | stage | what it does | output (under `OUT`) |
 |---|---|---|
-| `real-mincov` | Real subsamples (sub0.8, 1, 3, 5, 10, 20; from the preprint's subsample uBAMs) assembled with `min_coverage` 1 and 2, otherwise as in the preprint (`skip_mark_dupes=true`, primer BED). Indexing MSA: ground truth (the preprint's full-depth assembly) + reference + subsample assembly. For evaluating SA only: no pileup, priors or calls. `min_coverage` 3 is the preprint's existing assembly. | `real_mincov/mincov<k>/<SRR>_files/` |
+| `real-mincov` | Real subsamples (sub0.8, 1, 3, 5, 10, 20; from the preprint's subsample uBAMs) assembled with `min_coverage` 1 and 2, otherwise as in the preprint (`skip_mark_dupes=true`, primer BED). Indexing MSA: ground truth (the preprint's full-depth assembly) + reference + subsample assembly. For evaluating SA only: no pileup, priors or calls. `min_coverage` 3 is the preprint's existing assembly. Runs in `RESUB_SHEET` are skipped here. | `real_mincov/mincov<k>/<SRR>_files/` |
+| `real-resubsample` | For the runs in `RESUB_SHEET` (`Run,primer_scheme`): the subsampling redone as for the 2026-03-18 subsample uBAMs, i.e. read counts from the full-depth assembly's pipeline outputs (`get_subsample_n_reads.py`), `seqtk sample -s1000` on the full-depth FASTQs, then uBAMs. For SRR27944758, whose preprint subsamples came from the 03-09 uBAMs, which have about half the reads. | `real_resub/<SRR>_files/` |
+| `real-resub-assemble` | Their assemblies at `min_coverage` 1 and 2 (SA only, into `real_mincov/`) and 3 (with pileup and indexing MSA; these go to tronko and get calls, replacing the preprint's subsamples of that run). | `real_resub/<SRR>_files/`, `real_mincov/mincov<k>/` |
 | `sim-art-simulate` | ART (`-ss MSv3`) reads from the 70 GISAID genomes at 0.2–5× (the 8 preprint depths), in the custom simulation's layout: 215 bp pairs, 480 bp fragments (50 bp between mates), depth × length / 430 pairs. The seed comes from the sample label, so reruns give the same reads. | `sim_art/<EPI>_files/fastq/` |
 | `sim-art-assemble` | uBAM, assembly as for the custom simulation (`aligner=bwa min_coverage=0`), pileup, indexing MSA. | `sim_art/<EPI>_files/` |
 | `long-download` | Long-read runs from `LONG_SHEET` (`sample_id,sra,platform,primer_bed`; template: `long_read_samples.example.csv`). | `long_read/<id>_files/fastq/` |
 | `long-full` | Full-depth assembly (`aligner=minimap2`, `min_coverage=20` as for the real full depth, primer BED), pileup, 2-record MSA. This is the ground truth. | `long_read/<id>_files/` |
 | `long-subsample` | Subsamples at the real-data depths (`seqtk sample -s1000`, read count from the full-depth assembly), assembly with `min_coverage=3`, pileup, indexing MSA. | `long_read/<id>_files/` |
-| `tronko-batch [NAME]` | One FASTA of the assemblies still without priors (ART and long-read), each named by its sample label, plus a manifest. Assemblies with no called bases are listed separately, not placed. | `tronko_batches/NAME.{fasta,tsv,no_bases.txt}` |
+| `tronko-batch [NAME]` | One FASTA of the assemblies still without priors (redone real subsamples, ART and long-read), each named by its sample label, plus a manifest. Assemblies with no called bases are listed separately, not placed. | `tronko_batches/NAME.{fasta,tsv,no_bases.txt}` |
 | *(Bridges-2, by hand)* | `tronko-assign` + `print-PP` on the batch FASTA (job templates: data dir `notes/tronko_jobs/`). Copy the `<label>.PP.txt` files back to the server. | |
 | `tronko-import DIR` | Sorts the `print-PP` files into the unit folders. Never replaces a file that is already there. | `<unit folder>/tronko_PP/raw/` |
 | `call` | `phylobc format-priors`, `error_estimate` (log with ε kept), `phylobc call` (all three prior-scaling conditions). | `<unit folder>/tronko_PP/`, `<unit folder>/calls/` |
-| `concat` | One call file per dataset and condition, with one header. | `sim_art/`, `long_read/`: `all_calls_pr_scaling<c>_precise.txt` |
+| `concat` | One call file per dataset and condition, with one header. | `real_resub/`, `sim_art/`, `long_read/`: `all_calls_pr_scaling<c>_precise.txt` |
 | `status` | Finished and failed units per stage, with log paths. | |
 
 Logs: `OUT/logs/<stage>/<unit>.log`. Markers: `OUT/state/<stage>/<unit>.{done,failed}`. The miniwdl run folders are kept under `.../runs/` unless `KEEP_RUN_DIRS=0`. A leftover run folder from a failed attempt is renamed `*.failed.<time>`, not deleted.
@@ -37,6 +39,6 @@ Logs: `OUT/logs/<stage>/<unit>.log`. Markers: `OUT/state/<stage>/<unit>.{done,fa
 ## Notes
 
 - The ART sample labels (`<EPI>_err_artMSv3.simulated_<d>x_cov`) follow the custom simulation's pattern, so the paper code reads them with `error_rate = artMSv3`.
-- `real-mincov` needs the preprint's subsample uBAMs; `preflight` counts how many still exist.
+- `REAL_SUB_SHEET` must list the uBAMs the preprint's final subsample assemblies were made from: the 2026-03-18 batch (`subsample_ubam_paths_20260318.csv`, with absolute paths). The 2026-03-09 batch has about half the reads. `preflight` counts how many uBAMs still exist, and checks that `get_subsample_n_reads.py` reproduces the read count of the sheet's first depth-20 uBAM, i.e. that redone subsamples follow the same procedure.
 - Not yet checked on the server: that `fastq_to_ubam.wdl` accepts a single FASTQ (long reads), and the long-read pileup settings. `samtools mpileup` runs with its defaults, as in the preprint, including a minimum base quality of 13.
 - Tested locally end to end on a toy genome, with stand-ins for miniwdl, ART, samtools and fasterq-dump.

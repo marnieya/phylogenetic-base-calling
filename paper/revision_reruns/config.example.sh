@@ -15,7 +15,9 @@ PRIMER_DIR=$ORIG_ROOT                                    # folder of the primer 
 WDL_DIR=/path/to/viral-pipelines/pipes/WDL/workflows
 
 # Sample lists
-REAL_SUB_SHEET=/path/to/subsample_ubam_paths+primers.csv            # Run,ubam_path,primer_scheme
+REAL_SUB_SHEET=/path/to/subsample_ubam_paths_20260318.csv          # Run,ubam_path,primer_scheme (absolute paths)
+RESUB_SHEET=/path/to/resubsample_runs.csv                          # Run,primer_scheme: subsampling redone
+# REAL_FASTQ_DIR=$REAL_ORIG                                        # full-depth FASTQs, if not in REAL_ORIG
 SIM_GENOMES=/path/to/GISAID_Genomes_230814-230919_inputs.csv        # the 70 genomes: EPI_ISL_...,strain
 LONG_SHEET=/path/to/long_read_samples.csv                           # sample_id,sra,platform,primer_bed
 
