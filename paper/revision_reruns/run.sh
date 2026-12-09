@@ -652,8 +652,13 @@ stage_preflight() {
     done
     command -v "$ART" >/dev/null || echo "missing tool (sim-art-simulate): $ART"
     command -v "$FASTERQ_DUMP" >/dev/null || echo "missing tool (long-download): $FASTERQ_DUMP"
-    if command -v "$ART" >/dev/null && ! "$ART" 2>&1 | grep -q -- '--rcount'; then
-        echo "warning: $ART has no -c/--rcount option (needs ART 2.5.8 or later)"
+    # art_illumina without arguments prints its help and exits non-zero: read the help text, then search it
+    if command -v "$ART" >/dev/null; then
+        art_help=$("$ART" 2>&1 || true)
+        case "$art_help" in
+            *--rcount*) ;;
+            *) echo "warning: $ART has no -c/--rcount option (needs ART 2.5.8 or later)" ;;
+        esac
     fi
     "$PYTHON" -c 'import sys; assert sys.version_info >= (3, 10), sys.version' ||
         { echo "$PYTHON must be Python 3.10 or later"; missing=1; }
@@ -693,7 +698,7 @@ stage_preflight() {
         done < <(resub_runs)
         # the subsampling formula should reproduce an existing subsample uBAM (first depth-20 row of the sheet)
         local ctrl ubam expected got
-        ctrl=$(real_sub_prefixes | grep '_sub20$' | head -1)
+        ctrl=$(real_sub_prefixes | awk '/_sub20$/ && !n++')
         if [ -n "$ctrl" ]; then
             ubam=$(real_sheet_field "$ctrl" 2)
             expected=$("$PYTHON" "$REPO/paper/get_subsample_n_reads.py" 20 "$REAL_ORIG/${ctrl%%_sub*}_files/${ctrl%%_sub*}_assembly_outputs.json")
