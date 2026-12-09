@@ -16,3 +16,6 @@ __pycache__/
 build/
 dist/
 src/error_estimate/error_estimate
+
+# revision re-runs: local settings
+paper/revision_reruns/config.sh

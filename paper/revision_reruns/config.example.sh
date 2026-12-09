@@ -1,0 +1,32 @@
+# Copy to config.sh (not tracked by git) and fill in. Sourced by run.sh.
+
+# Everything new is written here.
+OUT=/path/to/phylobc-preprint-2026-revisions/reruns
+
+# The preprint's results folder (only read)
+ORIG_ROOT=/path/to/phylogenetic-base-calling
+REAL_ORIG=$ORIG_ROOT/sra_raw_read_results_bed_dupest     # <SRR>_files/<SRR>.fasta = ground truth
+SIM_ORIG=$ORIG_ROOT/gisaid_sim_read_results              # <EPI>_files/<EPI>.fasta = ground truth
+REF_FASTA=$ORIG_ROOT/SARS_CoV_2_Wuhan_ref_genome.fasta
+REF_MSA=$ORIG_ROOT/Wuhan_Hu_reference_MSA.fasta
+PRIMER_DIR=$ORIG_ROOT                                    # folder of the primer BED files named in the sheets
+
+# Broad viral-pipelines WDL workflows (assemble_refbased.wdl, fastq_to_ubam.wdl)
+WDL_DIR=/path/to/viral-pipelines/pipes/WDL/workflows
+
+# Sample lists
+REAL_SUB_SHEET=/path/to/subsample_ubam_paths+primers.csv            # Run,ubam_path,primer_scheme
+SIM_GENOMES=/path/to/GISAID_Genomes_230814-230919_inputs.csv        # the 70 genomes: EPI_ISL_...,strain
+LONG_SHEET=/path/to/long_read_samples.csv                           # sample_id,sra,platform,primer_bed
+
+# Tools (names on PATH or full paths)
+PYTHON=python3            # 3.10 or later, with numpy
+# MINIWDL=miniwdl
+# ART=art_illumina
+# FASTERQ_DUMP=fasterq-dump
+
+# Load on the server
+JOBS=5                    # units at a time
+# MAFFT_THREADS=4
+# MINIWDL_TASK_CONCURRENCY=10
+# KEEP_RUN_DIRS=1         # 0: delete miniwdl run folders after their outputs are collected
