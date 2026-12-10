@@ -34,7 +34,7 @@ Run in this order. Each stage can be rerun: finished units are skipped and faile
 | `concat` | One call file per dataset and condition, with one header. | `real_resub/`, `sim_art/`, `long_read/`: `all_calls_pr_scaling<c>_precise.txt` |
 | `status` | Finished and failed units per stage, with log paths. | |
 
-Logs: `OUT/logs/<stage>/<unit>.log`. Markers: `OUT/state/<stage>/<unit>.{done,failed}`. The miniwdl run folders are kept under `.../runs/` unless `KEEP_RUN_DIRS=0`. A leftover run folder from a failed attempt is renamed `*.failed.<time>`, not deleted.
+Only one run of a stage at a time: a second `./run.sh <stage>` refuses to start while the first is running (`status` marks it as running); different stages can run side by side. Logs: `OUT/logs/<stage>/<unit>.log`. Markers: `OUT/state/<stage>/<unit>.{done,failed}`. The miniwdl run folders are kept under `.../runs/` unless `KEEP_RUN_DIRS=0`. A leftover run folder from a failed attempt is renamed `*.failed.<time>`, not deleted.
 
 ## Notes
 

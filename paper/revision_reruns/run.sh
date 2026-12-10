@@ -122,9 +122,28 @@ _run_one() {
 }
 
 # run_units STAGE FUNCTION < unit list
+# lock_stage STAGE: only one run of a stage at a time. Two runs would start the same unfinished units and
+# rename each other's miniwdl folders. A lock left by a run that was killed (its process is gone) is taken over.
+lock_stage() {
+    local lock="$STATE/$1.lock" pid
+    if ! mkdir "$lock" 2>/dev/null; then
+        pid=$(cat "$lock/pid" 2>/dev/null || true)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            die "$1 is already running (process $pid, started $(date -r "$lock/pid" '+%F %T' 2>/dev/null || echo '?')); see '$0 status'"
+        fi
+        log "taking over the lock of an earlier $1 run that is no longer running (process ${pid:-?})"
+        rm -rf "$lock"
+        mkdir "$lock" || die "could not lock $1"
+    fi
+    echo $$ >"$lock/pid"
+    LOCK_DIR=$lock
+    trap 'rm -rf "$LOCK_DIR"' EXIT
+}
+
 run_units() {
     local stage=$1 fn=$2 unit n_started=0 n_skipped=0 n_failed=0 started=""
     mkdir -p "$STATE/$stage" "$LOGS/$stage"
+    lock_stage "$stage"
     while IFS= read -r unit; do
         [ -n "$unit" ] || continue
         if [ -e "$STATE/$stage/$unit.done" ]; then
@@ -628,13 +647,18 @@ stage_concat() {
 }
 
 stage_status() {
-    local s d n_done n_failed f
+    local s d n_done n_failed f running
     [ -d "$STATE" ] || { log "nothing run yet ($STATE)"; return 0; }
     for d in "$STATE"/*/; do
         s=$(basename "$d")
+        case "$s" in *.lock) continue ;; esac
         n_done=$(find "$d" -name '*.done' | wc -l | tr -d ' ')
         n_failed=$(find "$d" -name '*.failed' | wc -l | tr -d ' ')
-        printf '%-20s done %6s   failed %6s\n' "$s" "$n_done" "$n_failed"
+        running=""
+        if [ -f "$STATE/$s.lock/pid" ] && kill -0 "$(cat "$STATE/$s.lock/pid")" 2>/dev/null; then
+            running="   running (process $(cat "$STATE/$s.lock/pid"))"
+        fi
+        printf '%-20s done %6s   failed %6s%s\n' "$s" "$n_done" "$n_failed" "$running"
         if [ "$n_failed" -gt 0 ]; then
             for f in "$d"*.failed; do printf '    %s  (%s)\n' "$(basename "$f" .failed)" "$LOGS/$s/$(basename "$f" .failed).log"; done | head -20
         fi
