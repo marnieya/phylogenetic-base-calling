@@ -6,6 +6,7 @@
 # Stages, in order (each one can be rerun; finished units are skipped):
 #   preflight                 check tools, paths and inputs; build error_estimate
 #   real-mincov               real subsamples assembled at min_coverage 1 and 2 (SA only) + indexing MSAs
+#   real-resub-full           full-depth assembly of the runs in RESUB_SHEET re-run (read-count statistics; GT check)
 #   real-resubsample          redo the subsampling of the runs in RESUB_SHEET (03-18 procedure) + uBAMs
 #   real-resub-assemble       their assemblies at min_coverage 1, 2 (SA only) and 3 (+ pileup, for tronko and calls)
 #   sim-art-simulate          ART MiSeq reads from the 70 GISAID genomes at the preprint depths
@@ -60,6 +61,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${REAL_SUB_ASSEMBLY_ARGS:=skip_mark_dupes=true}"
 # Runs whose subsampling is redone (RESUB_SHEET: Run,primer_scheme), at min_coverage 1, 2 and 3
 : "${RESUB_MINCOVS:=1 2 3}"
+: "${REAL_FULL_MINCOV:=20}"              # full-depth real assemblies, as in the preprint
 : "${REAL_FASTQ_DIR:=${REAL_ORIG:-}}"     # full-depth FASTQs: <SRR>_files/fastq/<SRR>_{1,2}.fastq
 
 # ART: one MiSeq v3 profile; read layout of the custom simulation (215 bp pairs, 50 bp between mates)
@@ -308,9 +310,52 @@ resub_runs() { if [ -n "${RESUB_SHEET:-}" ]; then awk -F, 'NR > 1 && $1 != "" { 
 
 resub_bed() { awk -F, -v r="$1" 'NR > 1 && $1 == r { print $2; exit }' "$RESUB_SHEET" | tr -d '\r'; }
 
+seq_of() { awk '!/^>/ { gsub(/[ \r]/, ""); printf "%s", toupper($0) }' "$1"; }
+
+# The preprint's assembly_outputs.json of a run in RESUB_SHEET may lack the workflow's alignment statistics
+# (SRR27944758's holds the refine_assembly_with_aligned_reads task's outputs). Re-run its full-depth assembly
+# with the preprint's settings: its outputs.json gives the read counts; its FASTA is compared with the
+# preprint's ground truth, which stays the ground truth.
+resub_full_unit() {
+    local srr=$1 dir runs r1 r2 bed gt ubam
+    dir="$OUT/real_resub/${srr}_files/full"
+    runs="$OUT/real_resub/runs"
+    r1="$REAL_FASTQ_DIR/${srr}_files/fastq/${srr}_1.fastq"
+    r2="$REAL_FASTQ_DIR/${srr}_files/fastq/${srr}_2.fastq"
+    gt="$REAL_ORIG/${srr}_files/$srr.fasta"
+    bed=$(resub_bed "$srr")
+    for f in "$r1" "$r2" "$gt" "$PRIMER_DIR/$bed"; do [ -f "$f" ] || die "not found: $f"; done
+    fastq_to_ubam "$runs/${srr}_full_ubam" "$srr" ILLUMINA "$r1" "$r2"
+    ubam=$(one_file "$runs/${srr}_full_ubam/out/unmapped_bam" "*.bam")
+    # shellcheck disable=SC2086
+    run_miniwdl "$runs/${srr}_full_assembly" "$WDL_DIR/assemble_refbased.wdl" \
+        reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" \
+        min_coverage="$REAL_FULL_MINCOV" $REAL_SUB_ASSEMBLY_ARGS trim_coords_bed="$PRIMER_DIR/$bed"
+    collect_assembly "$runs/${srr}_full_assembly" "$dir" "$srr"
+    "$PYTHON" "$REPO/paper/get_subsample_n_reads.py" 1 "$dir/${srr}_assembly_outputs.json" >/dev/null \
+        || die "the re-run's outputs.json does not give a read count"
+    local a b
+    a=$(seq_of "$dir/$srr.fasta"); b=$(seq_of "$gt")
+    if [ "$a" = "$b" ]; then
+        echo "identical to the preprint ground truth (${#a} bp)" | tee "$dir/comparison_with_preprint_gt.txt"
+    else
+        "$PYTHON" - "$a" "$b" <<'PY' | tee "$dir/comparison_with_preprint_gt.txt"
+import sys
+a, b = sys.argv[1], sys.argv[2]
+msg = f"DIFFERS from the preprint ground truth: re-run {len(a)} bp, preprint {len(b)} bp"
+if len(a) == len(b):
+    d = [i + 1 for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    msg += f"; {len(d)} positions differ (first: {d[:10]})"
+print(msg)
+PY
+    fi
+    cleanup_rundirs "$runs/${srr}_full_ubam" "$runs/${srr}_full_assembly"
+}
+
 resub_subsample_units() {
     local run d
     resub_runs | while IFS= read -r run; do
+        [ -e "$STATE/real-resub-full/$run.done" ] || continue
         for d in $REAL_SUB_DEPTHS; do echo "${run}_sub$d"; done
     done
 }
@@ -320,7 +365,7 @@ resub_subsample_unit() {
     local srr=${prefix%_sub*} d=${prefix##*_sub}
     local dir json r1 r2 n_pairs ubam
     dir="$OUT/real_resub/${srr}_files"
-    json="$REAL_ORIG/${srr}_files/${srr}_assembly_outputs.json"
+    json="$OUT/real_resub/${srr}_files/full/${srr}_assembly_outputs.json"
     r1="$REAL_FASTQ_DIR/${srr}_files/fastq/${srr}_1.fastq"
     r2="$REAL_FASTQ_DIR/${srr}_files/fastq/${srr}_2.fastq"
     for f in "$json" "$r1" "$r2"; do [ -f "$f" ] || die "not found: $f"; done
@@ -713,7 +758,7 @@ stage_preflight() {
         local run f ok
         while IFS= read -r run; do
             ok=1
-            for f in "$REAL_ORIG/${run}_files/${run}_assembly_outputs.json" "$REAL_ORIG/${run}_files/$run.fasta" \
+            for f in "$REAL_ORIG/${run}_files/$run.fasta" \
                      "${REAL_FASTQ_DIR:-?}/${run}_files/fastq/${run}_1.fastq" "${REAL_FASTQ_DIR:-?}/${run}_files/fastq/${run}_2.fastq" \
                      "$PRIMER_DIR/$(resub_bed "$run")"; do
                 if [ ! -f "$f" ]; then echo "real-resubsample $run: not found: $f"; ok=0; fi
@@ -750,7 +795,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -758,6 +803,8 @@ main() {
         preflight)        stage_preflight ;;
         real-mincov)      require REAL_SUB_SHEET REAL_ORIG REF_FASTA REF_MSA PRIMER_DIR WDL_DIR
                           run_units real-mincov real_mincov_unit < <(real_mincov_units) ;;
+        real-resub-full)  require RESUB_SHEET REAL_FASTQ_DIR REAL_ORIG REF_FASTA PRIMER_DIR WDL_DIR
+                          run_units real-resub-full resub_full_unit < <(resub_runs) ;;
         real-resubsample) require RESUB_SHEET REAL_FASTQ_DIR REAL_ORIG WDL_DIR
                           run_units real-resubsample resub_subsample_unit < <(resub_subsample_units) ;;
         real-resub-assemble) require RESUB_SHEET REAL_ORIG REF_FASTA REF_MSA PRIMER_DIR WDL_DIR
