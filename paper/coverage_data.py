@@ -204,3 +204,49 @@ def read_real_coverage_by_filter(pos_filter, depth_cols, path=REAL_COVERAGE_PATH
             for filt, s in run_sums.items()
         }
     return mean_by_run_filter
+
+
+
+# ---------------------------------------------------------------------------
+# Per-sample depth distribution (categories in depth_categories.py): one
+# summary per (sample, depth column) of the aggregated coverage tables. These
+# depths come from bedtools genomecov in viral-ngs' plot_coverage: every
+# aligned read, including both mates where a pair overlaps; for the reads the
+# PP calls actually use, summarize the pileups instead
+# (depth_categories.pileup_depth_counts).
+
+def summarize_depth_categories(path, top=None):
+    """
+    Reads an aggregated coverage table (all_coverage_plots_real.txt, with id
+    column Run, or all_coverage_plots_sim.txt, with id columns sample_id and
+    error_rate; then pos, then one avg_depth_<D>x column per depth) and
+    summarizes each (sample, depth column) over all its positions.
+
+    Returns (id_cols, depth_cols, rows); each row is a dict with the id
+    columns, 'depth' (e.g. '1x', 'full') and the fields of
+    depth_categories.summarize_counts.
+    """
+    import depth_categories as dc
+    top = dc.DEPTH_CATEGORY_TOP if top is None else top
+    with open(path) as f:
+        header = f.readline().rstrip("\n").split("\t")
+        n_id = header.index("pos")
+        id_cols, depth_cols = header[:n_id], header[n_id + 1:]
+        # (sample id tuple, depth column index) -> {depth value: number of sites}
+        counts = {}
+        for line in f:
+            fields = line.rstrip("\n").split("\t")
+            key = tuple(fields[:n_id])
+            for i, raw in enumerate(fields[n_id + 1:]):
+                value = int(float(raw))
+                c = counts.setdefault((key, i), {})
+                c[value] = c.get(value, 0) + 1
+
+    rows = []
+    for (key, i), c in sorted(counts.items(),
+                              key=lambda kv: (kv[0][0], depth_col_sort_key(depth_cols[kv[0][1]]))):
+        row = dict(zip(id_cols, key))
+        row["depth"] = fmt_depth_col(depth_cols[i])
+        row.update(dc.summarize_counts(c, top))
+        rows.append(row)
+    return id_cols, depth_cols, rows
