@@ -92,6 +92,11 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${GS_DEPTH_SCALE:=1}"                # multiplies NUM_READS; set from the trial if the depth is off
 : "${GS_READS_PER_UNIT:=2}"             # reads per unit of NUM_READS: 2 if it counts pairs, 1 if reads (check in the trial)
 : "${GS_NCORE:=4}"
+# The pipeline needs at least one mutated genome copy: with MUTATION_RATE 0 the mutation step writes empty
+# tables and fragmentation stops ("Expecting a single value"). 1e-5 (the template's value): ~9 mutations over
+# the 1000 copies (ATC/CTA targets, ~850-900 per genome), each in one copy (0.1% of templates); P(none) ~2e-4.
+# The mutation tables are kept with the reads.
+: "${GS_MUTATION_RATE:=1e-5}"
 : "${GS_DOCKER_USER:=1}"                # 1: run the container as the current user (files in OUT stay yours)
 : "${GS_CONFIG:=}"                      # extra config overrides, "KEY=value;KEY=value" (e.g. FRAGMENT_LENGTH=250:550)
 : "${GS_ASSEMBLY_ARGS:=aligner=bwa min_coverage=0 skip_mark_dupes=true}"   # + trim_coords_bed = the primer BED
@@ -564,7 +569,7 @@ PY
 
 # gs_simulate PREFIX ROOT: runs GENOMICON-Seq for one unit; reads to ROOT/<EPI>_files/fastq/
 gs_simulate() {
-    local prefix=$1 GS_ROOT=$2 epi depth dir genome len n_pools num_reads target_pairs seed work uid=() p r f n_pairs extra=()
+    local prefix=$1 GS_ROOT=$2 epi gname depth dir genome len n_pools num_reads target_pairs seed work uid=() p r f n_pairs extra=() n_mut_files
     gs_parse "$prefix"
     genome="$SIM_ORIG/${epi}_files/$epi.fasta"
     [ -f "$genome" ] || die "genome not found: $genome"
@@ -584,15 +589,17 @@ gs_simulate() {
     mkdir -p "$work/input_data_ampliseq"
     cp "$GS_REPO/Snakefile_ampliseq" "$work/"
     if [ -d "$GS_REPO/scripts" ]; then cp -R "$GS_REPO/scripts" "$work/"; fi
-    # one-line FASTA, header = the EPI id (the pipeline names its database after the record name)
-    { echo ">$epi"; "$SEQTK" seq "$genome" | awk 'NR == 2 { print toupper($0) }'; } >"$work/input_data_ampliseq/$epi.fa"
-    "$SAMTOOLS" faidx "$work/input_data_ampliseq/$epi.fa"
+    # one-line FASTA named after the EPI id without underscores: the pipeline names its database and tables after
+    # the record, and fragmentation.R takes the genome name as the text before the first "_" (EPI_ISL_1 -> EPI)
+    gname=${epi//_/}
+    { echo ">$gname"; "$SEQTK" seq "$genome" | awk 'NR == 2 { print toupper($0) }'; } >"$work/input_data_ampliseq/$gname.fa"
+    "$SAMTOOLS" faidx "$work/input_data_ampliseq/$gname.fa"
     gs_primer_tables "$work/input_data_ampliseq"
     if [ -n "$GS_CONFIG" ]; then IFS=';' read -r -a extra <<<"$GS_CONFIG"; fi
     gs_config "$GS_REPO/config_ampliseq.yml" "$work/config.yml" \
         NUM_SAMPLES=1 FRAG_REPLICATES=1 NCORE="$GS_NCORE" SEED="$seed" \
         OUTPUT_DIRECTORY=/usr/src/app/pipeline/Output_data_ampliseq INPUT_DIRECTORY=input_data_ampliseq \
-        FASTA_FILE="$epi.fa" CIRCULAR=N MUTATION_RATE=0 PRIMERS=all_primers.csv NUM_PCR="$n_pools" \
+        FASTA_FILE="$gname.fa" CIRCULAR=N MUTATION_RATE="$GS_MUTATION_RATE" PRIMERS=all_primers.csv NUM_PCR="$n_pools" \
         NUM_READS="$num_reads" ERROR_MODEL="$GS_ERROR_MODEL" ${extra[@]+"${extra[@]}"}
     if [ "$GS_DOCKER_USER" = 1 ]; then uid=(--user "$(id -u):$(id -g)"); fi
     "$DOCKER" run --rm --platform linux/amd64 ${uid[@]+"${uid[@]}"} \
@@ -612,9 +619,15 @@ gs_simulate() {
     done
     n_pairs=$(( $(gzip -dc "$dir/fastq/${prefix}_R1.fastq.gz" | wc -l) / 4 ))
     cp "$work/config.yml" "$dir/fastq/${prefix}.genomicon_config.yml"
-    printf 'prefix\tgenome_length\tdepth\ttarget_pairs\tNUM_READS_per_PCR\tPCR_reactions\tread_pairs_written\tread_length\tmodel\tdepth_scale\treads_per_unit\tseed\timage\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    # the mutations put into the genome copies (positions, copies), kept for checking the evaluation
+    n_mut_files=0
+    while IFS= read -r f; do
+        cp "$f" "$dir/fastq/${prefix}.$(basename "$f")"; n_mut_files=$((n_mut_files + 1))
+    done < <(find "$work/Output_data_ampliseq/sample_1" -maxdepth 3 \( -name '*_mutations_table.csv' -o -name '*_sample_table.csv' \) -type f)
+    if [ "$n_mut_files" -eq 0 ]; then echo "warning: no mutation tables found under $work/Output_data_ampliseq/sample_1"; fi
+    printf 'prefix\tgenome_length\tdepth\ttarget_pairs\tNUM_READS_per_PCR\tPCR_reactions\tread_pairs_written\tread_length\tmodel\tdepth_scale\treads_per_unit\tmutation_rate\tseed\timage\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$prefix" "$len" "$depth" "$target_pairs" "$num_reads" "$n_pools" "$n_pairs" "$GS_READ_LEN" "$GS_ERROR_MODEL" \
-        "$GS_DEPTH_SCALE" "$GS_READS_PER_UNIT" "$seed" "$GS_IMAGE" >"$dir/fastq/${prefix}.genomicon_params.tsv"
+        "$GS_DEPTH_SCALE" "$GS_READS_PER_UNIT" "$GS_MUTATION_RATE" "$seed" "$GS_IMAGE" >"$dir/fastq/${prefix}.genomicon_params.tsv"
     echo "read pairs: target $target_pairs, written $n_pairs (NUM_READS $num_reads per PCR reaction x $n_pools)"
     cleanup_rundirs "$work"
 }
@@ -662,6 +675,8 @@ stage_gs_trial() {
     "$PYTHON" "$REPO/paper/summarize_depth_categories.py" --top 5 --pileups "$pile" --out "$root/depth.tsv" >/dev/null
     echo "--- reads"; cat "$root/${epi}_files/fastq/${prefix}.genomicon_params.tsv"
     echo "--- pileup depth (target: $d)"; cat "$root/depth.tsv"
+    echo "--- mutation tables (first lines)"
+    for f in "$root/${epi}_files/fastq/${prefix}".*_table.csv; do [ -f "$f" ] && { echo "$(basename "$f"): $(($(wc -l <"$f") - 1)) rows"; head -3 "$f"; }; done
     echo "--- called bases: $(n_called_bases "$root/${epi}_files/$prefix.fasta") of $("$SEQTK" seq "$SIM_ORIG/${epi}_files/$epi.fasta" | awk 'NR == 2 { print length($0) }')"
 }
 
