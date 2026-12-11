@@ -9,6 +9,7 @@
 #   real-resub-full           full-depth assembly of the runs in RESUB_SHEET re-run (read-count statistics; GT check)
 #   real-resubsample          redo the subsampling of the runs in RESUB_SHEET (03-18 procedure) + uBAMs
 #   real-resub-assemble       their assemblies at min_coverage 1, 2 (SA only) and 3 (+ pileup, for tronko and calls)
+#   real-current              one folder of links to each real run's current files (all subsample labels + full)
 #   sim-art-simulate          ART MiSeq reads from the 70 GISAID genomes at the preprint depths
 #   sim-art-assemble          uBAM + assembly (bwa, min_coverage=0) + pileup + indexing MSA
 #   long-download             long-read runs from the sample sheet (SRA)
@@ -55,6 +56,9 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${REAL_SUB_DEPTHS:=0.8 1 3 5 10 20}"
 : "${SIM_DEPTHS:=0.2 0.5 0.8 1 2 3 4 5}"
 : "${LONG_SUB_DEPTHS:=0.8 1 3 5 10 20}"
+
+# Every real subsample label (the coverage figures use all of them; the base calls use REAL_SUB_DEPTHS)
+: "${REAL_ALL_DEPTHS:=0.2 0.5 0.8 1 2 3 4 5 10 15 20}"
 
 # Real data: extra min_coverage settings for the SA curve (3 already exists)
 : "${MINCOVS:=1 2}"
@@ -560,6 +564,67 @@ long_subsample_unit() {
 }
 
 # ---------------------------------------------------------------------------
+# 1c) The current real dataset in one place: real_current/<SRR>_files/ holds links to each run's
+#     min_coverage-3 subsamples (from real_resub/ for the runs in RESUB_SHEET, otherwise the preprint's)
+#     and its full-depth files and ground truth (the preprint's). Links only: nothing is copied or moved.
+#     sources.tsv says where each label comes from; a label missing at its source is listed as missing.
+
+real_runs() {
+    {
+        awk -F, 'NR > 1 { n = split($2, p, "/"); sub(/_sub[^_]*\.bam$/, "", p[n]); print p[n] }' "$REAL_SUB_SHEET"
+        resub_runs
+    } | sort -u
+}
+
+# link_files SRC_DIR DEST_DIR GLOB [EXCLUDE_GLOB]: links the regular files of SRC_DIR matching GLOB
+# (and not EXCLUDE_GLOB); prints how many
+link_files() {
+    local src=$1 dest=$2 pattern=$3 exclude=${4:-} f n=0
+    for f in "$src"/$pattern; do
+        [ -f "$f" ] || continue
+        # shellcheck disable=SC2254
+        if [ -n "$exclude" ]; then case "$(basename "$f")" in $exclude) continue ;; esac; fi
+        ln -sfn "$f" "$dest/$(basename "$f")"
+        n=$((n + 1))
+    done
+    echo "$n"
+}
+
+stage_real_current() {
+    local cur="$OUT/real_current" resub run d src n n_missing=0 n_resub_runs=0
+    resub=$(resub_runs | tr '\n' ' ')
+    mkdir -p "$cur"
+    find "$cur" -type l -delete    # old links only; their targets are untouched
+    printf 'run\tlabel\tsource_dir\tstatus\n' >"$cur/sources.tsv"
+    while IFS= read -r run; do
+        mkdir -p "$cur/${run}_files"
+        n=$(link_files "$REAL_ORIG/${run}_files" "$cur/${run}_files" "$run[._]*" "${run}_sub*")
+        if [ -f "$cur/${run}_files/${run}_piledup.txt" ]; then
+            printf '%s\tfull\t%s\tok\n' "$run" "$REAL_ORIG/${run}_files" >>"$cur/sources.tsv"
+        else
+            printf '%s\tfull\t%s\tmissing\n' "$run" "$REAL_ORIG/${run}_files" >>"$cur/sources.tsv"
+            n_missing=$((n_missing + 1))
+        fi
+        src="$REAL_ORIG/${run}_files"
+        if in_list "$run" "$resub"; then src="$OUT/real_resub/${run}_files"; n_resub_runs=$((n_resub_runs + 1)); fi
+        for d in $REAL_ALL_DEPTHS; do
+            link_files "$src" "$cur/${run}_files" "${run}_sub$d[._]*" >/dev/null
+            if [ -f "$src/${run}_sub${d}_piledup.txt" ]; then
+                printf '%s\t%s\t%s\tok\n' "$run" "$d" "$src" >>"$cur/sources.tsv"
+            else
+                printf '%s\t%s\t%s\tmissing\n' "$run" "$d" "$src" >>"$cur/sources.tsv"
+                n_missing=$((n_missing + 1))
+            fi
+        done
+    done < <(real_runs)
+    echo "real_current: $(real_runs | wc -l | tr -d ' ') runs ($n_resub_runs from real_resub), labels [$REAL_ALL_DEPTHS] + full"
+    echo "  missing pileups: $n_missing (listed as missing in $cur/sources.tsv)"
+    if [ "$n_missing" -gt 0 ]; then
+        awk -F'\t' '$4 == "missing" { print "    " $1 " " $2 "  (" $3 ")" }' "$cur/sources.tsv" | head -20
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # 5) tronko hand-off
 
 # assemblies that get tronko priors: <prefix><TAB><unit folder>
@@ -809,6 +874,8 @@ main() {
                           run_units real-resubsample resub_subsample_unit < <(resub_subsample_units) ;;
         real-resub-assemble) require RESUB_SHEET REAL_ORIG REF_FASTA REF_MSA PRIMER_DIR WDL_DIR
                           run_units real-resub-assemble resub_assemble_unit < <(resub_assemble_units) ;;
+        real-current)     require REAL_SUB_SHEET REAL_ORIG
+                          stage_real_current ;;
         sim-art-simulate) require SIM_GENOMES SIM_ORIG
                           run_units sim-art-simulate sim_simulate_unit < <(sim_units) ;;
         sim-art-assemble) require SIM_GENOMES SIM_ORIG REF_FASTA REF_MSA WDL_DIR
