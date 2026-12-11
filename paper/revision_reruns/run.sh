@@ -10,8 +10,11 @@
 #   real-resubsample          redo the subsampling of the runs in RESUB_SHEET (03-18 procedure) + uBAMs
 #   real-resub-assemble       their assemblies at min_coverage 1, 2 (SA only) and 3 (+ pileup, for tronko and calls)
 #   real-current              one folder of links to each real run's current files (all subsample labels + full)
-#   sim-art-simulate          ART MiSeq reads from the 70 GISAID genomes at the preprint depths
+#   sim-art-simulate          ART MiSeq reads from the 70 GISAID genomes at SIM_DEPTHS (the real paper labels)
 #   sim-art-assemble          uBAM + assembly (bwa, min_coverage=0) + pileup + indexing MSA
+#   sim-gs-trial [EPI] [D]    one GENOMICON-Seq simulation + assembly, outside the stage state; prints read counts and depth
+#   sim-gs-simulate           GENOMICON-Seq amplicon reads (ARTIC v5.3.2 PCR, InSilicoSeq NovaSeq) at SIM_DEPTHS
+#   sim-gs-assemble           uBAM + assembly (bwa, min_coverage=0, primer trimming) + pileup + indexing MSA
 #   long-download             long-read runs from the sample sheet (SRA)
 #   long-full                 full-depth long-read assemblies (ground truth) + pileup + MSA
 #   long-subsample            long-read subsamples at the preprint depths: assembly + pileup + MSA
@@ -54,7 +57,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 
 # Depths used by the preprint figures
 : "${REAL_SUB_DEPTHS:=0.8 1 3 5 10 20}"
-: "${SIM_DEPTHS:=0.2 0.5 0.8 1 2 3 4 5}"
+: "${SIM_DEPTHS:=0.8 1 3 5 10 20}"         # new simulations (ART, GENOMICON-Seq) at the real paper labels
 : "${LONG_SUB_DEPTHS:=0.8 1 3 5 10 20}"
 
 # Every real subsample label (the coverage figures use all of them; the base calls use REAL_SUB_DEPTHS)
@@ -74,6 +77,20 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${ART_FRAG_MEAN:=480}"
 : "${ART_FRAG_SD:=1}"
 : "${SIM_ASSEMBLY_ARGS:=aligner=bwa min_coverage=0}"   # as for the custom simulation
+
+# GENOMICON-Seq (amplicon mode, Docker image; Snakefile and config template from a clone of the repo)
+: "${DOCKER:=docker}"
+: "${GS_IMAGE:=mimsto86/genomicon-seq:v1.2.4}"
+: "${GS_REPO:=}"                        # clone of github.com/Rounge-lab/GENOMICON-Seq, checked out at v1.2.4
+: "${GS_PRIMER_BED:=ARTIC_v5.3.2_nCoV-2019.primer.bed}"   # in PRIMER_DIR; column 5 = pool, 7 = sequence
+: "${GS_ERROR_MODEL:=novaseq}"          # InSilicoSeq model; NovaSeq = 150 bp reads
+: "${GS_READ_LEN:=150}"                 # read length of that model, for the read count
+: "${GS_DEPTH_SCALE:=1}"                # multiplies NUM_READS; set from the trial if the depth is off
+: "${GS_READS_PER_UNIT:=2}"             # reads per unit of NUM_READS: 2 if it counts pairs, 1 if reads (check in the trial)
+: "${GS_NCORE:=4}"
+: "${GS_DOCKER_USER:=1}"                # 1: run the container as the current user (files in OUT stay yours)
+: "${GS_CONFIG:=}"                      # extra config overrides, "KEY=value;KEY=value" (e.g. FRAGMENT_LENGTH=250:550)
+: "${GS_ASSEMBLY_ARGS:=aligner=bwa min_coverage=0 skip_mark_dupes=true}"   # + trim_coords_bed = the primer BED
 
 # Long reads
 : "${LONG_ALIGNER:=minimap2}"
@@ -483,6 +500,167 @@ sim_assemble_unit() {
 }
 
 # ---------------------------------------------------------------------------
+# 3b) GENOMICON-Seq: PCR of the ARTIC pools on each genome, then InSilicoSeq reads; same genomes and depths
+#     as ART. Labels <EPI>_err_gs<model>.simulated_<d>x_cov. Each unit runs the pipeline in its own folder
+#     (the container's working directory), with the genome, the primer tables and the config.
+
+GS_ROOT=${OUT:-}/sim_gs
+
+gs_prefix() { echo "${1}_err_gs${GS_ERROR_MODEL}.simulated_${2}x_cov"; }   # gs_prefix EPI DEPTH
+
+gs_units() {
+    local epi d
+    sim_genomes | while IFS= read -r epi; do
+        for d in $SIM_DEPTHS; do gs_prefix "$epi" "$d"; done
+    done
+}
+
+gs_parse() {   # sets epi, depth, dir for a GENOMICON-Seq prefix
+    epi=${1%%_err_*}
+    depth=${1##*.simulated_}; depth=${depth%x_cov}
+    dir="$GS_ROOT/${epi}_files"
+}
+
+gs_n_pools() { awk -F'\t' 'NF >= 7 { print $5 }' "$PRIMER_DIR/$GS_PRIMER_BED" | sort -u | wc -l | tr -d ' '; }
+
+# gs_primer_tables DIR: all_primers.csv (name,F_R,seq) and primer_set_<pool>.csv (name) from the primer BED
+gs_primer_tables() {
+    local d=$1 bed="$PRIMER_DIR/$GS_PRIMER_BED" i=0 pool
+    awk -F'\t' 'BEGIN { print "name,F_R,seq" } NF >= 7 { print $4 "," ($6 == "-" ? "R" : "F") "," toupper($7) }' "$bed" >"$d/all_primers.csv"
+    for pool in $(awk -F'\t' 'NF >= 7 { print $5 }' "$bed" | sort -u); do
+        i=$((i + 1))
+        awk -F'\t' -v p="$pool" 'BEGIN { print "name" } NF >= 7 && $5 == p { print $4 }' "$bed" >"$d/primer_set_$i.csv"
+    done
+}
+
+# gs_config TEMPLATE OUT KEY=value...: the template with those top-level keys replaced (comments kept)
+gs_config() {
+    local template=$1 out=$2; shift 2
+    "$PYTHON" - "$template" "$out" "$@" <<'PY'
+import re, sys
+template, out, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]
+values = dict(p.split("=", 1) for p in pairs)
+lines, seen = [], set()
+for line in open(template):
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:", line)
+    if m and m.group(1) in values:
+        key = m.group(1)
+        v = values[key]
+        lines.append(f"{key}: {v if v.lstrip('-').isdigit() and key in ('NUM_SAMPLES', 'FRAG_REPLICATES', 'NCORE', 'NUM_PCR', 'AMPLICON_LENGTH', 'MAX_AMPLICON_LENGTH') else chr(34) + v + chr(34)}\n")
+        seen.add(key)
+    else:
+        lines.append(line)
+missing = set(values) - seen
+if missing:
+    sys.exit(f"keys not in the config template: {sorted(missing)}")
+open(out, "w").writelines(lines)
+PY
+}
+
+# gs_simulate PREFIX ROOT: runs GENOMICON-Seq for one unit; reads to ROOT/<EPI>_files/fastq/
+gs_simulate() {
+    local prefix=$1 GS_ROOT=$2 epi depth dir genome len n_pools num_reads target_pairs seed work uid=() p r f n_pairs extra=()
+    gs_parse "$prefix"
+    genome="$SIM_ORIG/${epi}_files/$epi.fasta"
+    [ -f "$genome" ] || die "genome not found: $genome"
+    [ -f "$GS_REPO/Snakefile_ampliseq" ] && [ -f "$GS_REPO/config_ampliseq.yml" ] || die "GS_REPO must hold Snakefile_ampliseq and config_ampliseq.yml"
+    mkdir -p "$dir/fastq"
+    len=$("$SEQTK" seq "$genome" | awk 'NR == 2 { print length($0); exit }')
+    n_pools=$(gs_n_pools)
+    [ "$n_pools" -gt 0 ] || die "no primers with pool and sequence in $PRIMER_DIR/$GS_PRIMER_BED"
+    # target read pairs = depth x length / (2 x read length), split evenly over the PCR reactions
+    target_pairs=$(awk -v d="$depth" -v L="$len" -v rl="$GS_READ_LEN" 'BEGIN { printf "%d", d * L / (2 * rl) }')
+    num_reads=$(awk -v t="$target_pairs" -v n="$n_pools" -v u="$GS_READS_PER_UNIT" -v s="$GS_DEPTH_SCALE" \
+        'BEGIN { x = t * 2 / u / n * s; printf "%d", (x == int(x)) ? x : int(x) + 1 }')
+    [ "$num_reads" -gt 0 ] || die "NUM_READS 0 for depth $depth"
+    seed=$(printf '%s' "$prefix" | cksum | awk '{ print $1 % 2147483647 }')
+    work="$GS_ROOT/runs/${prefix}_gs"
+    if [ -e "$work" ]; then mv "$work" "$work.failed.$(date +%Y%m%d_%H%M%S)"; fi
+    mkdir -p "$work/input_data_ampliseq"
+    cp "$GS_REPO/Snakefile_ampliseq" "$work/"
+    if [ -d "$GS_REPO/scripts" ]; then cp -R "$GS_REPO/scripts" "$work/"; fi
+    # one-line FASTA, header = the EPI id (the pipeline names its database after the record name)
+    { echo ">$epi"; "$SEQTK" seq "$genome" | awk 'NR == 2 { print toupper($0) }'; } >"$work/input_data_ampliseq/$epi.fa"
+    "$SAMTOOLS" faidx "$work/input_data_ampliseq/$epi.fa"
+    gs_primer_tables "$work/input_data_ampliseq"
+    if [ -n "$GS_CONFIG" ]; then IFS=';' read -r -a extra <<<"$GS_CONFIG"; fi
+    gs_config "$GS_REPO/config_ampliseq.yml" "$work/config.yml" \
+        NUM_SAMPLES=1 FRAG_REPLICATES=1 NCORE="$GS_NCORE" SEED="$seed" \
+        OUTPUT_DIRECTORY=/usr/src/app/pipeline/Output_data_ampliseq INPUT_DIRECTORY=input_data_ampliseq \
+        FASTA_FILE="$epi.fa" CIRCULAR=N MUTATION_RATE=0 PRIMERS=all_primers.csv NUM_PCR="$n_pools" \
+        NUM_READS="$num_reads" ERROR_MODEL="$GS_ERROR_MODEL" ${extra[@]+"${extra[@]}"}
+    if [ "$GS_DOCKER_USER" = 1 ]; then uid=(--user "$(id -u):$(id -g)"); fi
+    "$DOCKER" run --rm --platform linux/amd64 ${uid[@]+"${uid[@]}"} \
+        -e HOME=/usr/src/app/pipeline -e XDG_CACHE_HOME=/usr/src/app/pipeline/.cache \
+        -e PATH="/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        --entrypoint /opt/venv/bin/python -v "$work":/usr/src/app/pipeline -w /usr/src/app/pipeline "$GS_IMAGE" \
+        /opt/venv/bin/snakemake -j "$GS_NCORE" -p -s ./Snakefile_ampliseq --configfile ./config.yml
+    # both PCR reactions' reads into one pair of FASTQs (gzip members concatenate)
+    for r in 1 2; do
+        : >"$dir/fastq/${prefix}_R$r.fastq.gz.tmp"
+        for p in $(seq 1 "$n_pools"); do
+            f="$work/Output_data_ampliseq/sample_1/generated_reads/tech_replicate_1_PCR_${p}_R$r.fastq.gz"
+            [ -s "$f" ] || die "GENOMICON-Seq wrote no $f"
+            cat "$f" >>"$dir/fastq/${prefix}_R$r.fastq.gz.tmp"
+        done
+        mv "$dir/fastq/${prefix}_R$r.fastq.gz.tmp" "$dir/fastq/${prefix}_R$r.fastq.gz"
+    done
+    n_pairs=$(( $(gzip -dc "$dir/fastq/${prefix}_R1.fastq.gz" | wc -l) / 4 ))
+    cp "$work/config.yml" "$dir/fastq/${prefix}.genomicon_config.yml"
+    printf 'prefix\tgenome_length\tdepth\ttarget_pairs\tNUM_READS_per_PCR\tPCR_reactions\tread_pairs_written\tread_length\tmodel\tdepth_scale\treads_per_unit\tseed\timage\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$prefix" "$len" "$depth" "$target_pairs" "$num_reads" "$n_pools" "$n_pairs" "$GS_READ_LEN" "$GS_ERROR_MODEL" \
+        "$GS_DEPTH_SCALE" "$GS_READS_PER_UNIT" "$seed" "$GS_IMAGE" >"$dir/fastq/${prefix}.genomicon_params.tsv"
+    echo "read pairs: target $target_pairs, written $n_pairs (NUM_READS $num_reads per PCR reaction x $n_pools)"
+    cleanup_rundirs "$work"
+}
+
+# gs_assemble PREFIX ROOT
+gs_assemble() {
+    local prefix=$1 GS_ROOT=$2 epi depth dir runs ubam
+    gs_parse "$prefix"
+    runs="$GS_ROOT/runs"
+    fastq_to_ubam "$runs/${prefix}_ubam" "$prefix" ILLUMINA \
+        "$dir/fastq/${prefix}_R1.fastq.gz" "$dir/fastq/${prefix}_R2.fastq.gz"
+    ubam=$(one_file "$runs/${prefix}_ubam/out/unmapped_bam" "*.bam")
+    # shellcheck disable=SC2086
+    run_miniwdl "$runs/${prefix}_assembly" "$WDL_DIR/assemble_refbased.wdl" \
+        reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" $GS_ASSEMBLY_ARGS \
+        trim_coords_bed="$PRIMER_DIR/$GS_PRIMER_BED"
+    collect_assembly "$runs/${prefix}_assembly" "$dir" "$prefix" pileup
+    build_msa "$dir/${prefix}_gt_ref_msa.fasta" "$SIM_ORIG/${epi}_files/$epi.fasta" "$dir/$prefix.fasta"
+    echo "called bases: $(n_called_bases "$dir/$prefix.fasta")"
+    cleanup_rundirs "$runs/${prefix}_ubam" "$runs/${prefix}_assembly"
+}
+
+gs_simulate_unit() { gs_simulate "$1" "$OUT/sim_gs"; }
+gs_assemble_unit() { gs_assemble "$1" "$OUT/sim_gs"; }
+
+gs_assemble_units() {
+    local prefix
+    gs_units | while IFS= read -r prefix; do
+        if [ -e "$STATE/sim-gs-simulate/$prefix.done" ]; then echo "$prefix"; fi
+    done
+}
+
+# sim-gs-trial [EPI] [DEPTH]: one unit under sim_gs_trial/<time>/, not recorded in the stage state
+stage_gs_trial() {
+    local epi=${1:-} d=${2:-1} root prefix pile
+    [ -n "$epi" ] || epi=$(sim_genomes | head -1)
+    root="$OUT/sim_gs_trial/$(date +%Y%m%d_%H%M%S)"
+    prefix=$(gs_prefix "$epi" "$d")
+    mkdir -p "$root"
+    log "GENOMICON-Seq trial: $prefix in $root"
+    if ! ( set -euo pipefail; gs_simulate "$prefix" "$root"; gs_assemble "$prefix" "$root" ) 2>&1 | tee "$root/trial.log"; then
+        die "trial failed; see $root/trial.log"
+    fi
+    pile="$root/${epi}_files/${prefix}_piledup.txt"
+    "$PYTHON" "$REPO/paper/summarize_depth_categories.py" --top 5 --pileups "$pile" --out "$root/depth.tsv" >/dev/null
+    echo "--- reads"; cat "$root/${epi}_files/fastq/${prefix}.genomicon_params.tsv"
+    echo "--- pileup depth (target: $d)"; cat "$root/depth.tsv"
+    echo "--- called bases: $(n_called_bases "$root/${epi}_files/$prefix.fasta") of $("$SEQTK" seq "$SIM_ORIG/${epi}_files/$epi.fasta" | awk 'NR == 2 { print length($0) }')"
+}
+
+# ---------------------------------------------------------------------------
 # 4) Long reads. Sample sheet columns: sample_id,sra,platform,primer_bed
 
 long_ids() { awk -F, 'NR > 1 && $1 != "" { print $1 }' "$LONG_SHEET"; }
@@ -642,6 +820,10 @@ placement_candidates() {
             sim_parse "$prefix"
             if [ -e "$STATE/sim-art-assemble/$prefix.done" ]; then printf '%s\t%s\n' "$prefix" "$dir"; fi
         done
+        gs_units | while IFS= read -r prefix; do
+            gs_parse "$prefix"
+            if [ -e "$STATE/sim-gs-assemble/$prefix.done" ]; then printf '%s\t%s\n' "$prefix" "$dir"; fi
+        done
     fi
     if [ -n "${LONG_SHEET:-}" ] && [ -f "${LONG_SHEET:-}" ]; then
         long_ids | while IFS= read -r id; do
@@ -740,7 +922,7 @@ call_unit() {
 
 stage_concat() {
     local ds c out files f
-    for ds in real_resub sim_art long_read; do
+    for ds in real_resub sim_art sim_gs long_read; do
         [ -d "$OUT/$ds" ] || continue
         for c in $CONDITIONS; do
             out="$OUT/$ds/all_calls_pr_scaling${c}_precise.txt"
@@ -793,6 +975,20 @@ stage_preflight() {
             *--rcount*) ;;
             *) echo "warning: $ART has no -c/--rcount option (needs ART 2.5.8 or later)" ;;
         esac
+    fi
+    # GENOMICON-Seq: Docker, the image, the repo clone and the primer BED
+    if ! command -v "$DOCKER" >/dev/null; then
+        echo "missing tool (sim-gs-*): $DOCKER"
+    elif ! "$DOCKER" image inspect "$GS_IMAGE" >/dev/null 2>&1; then
+        echo "sim-gs: image $GS_IMAGE not pulled yet (docker pull --platform linux/amd64 $GS_IMAGE)"
+    fi
+    if [ -z "$GS_REPO" ] || [ ! -f "$GS_REPO/Snakefile_ampliseq" ] || [ ! -f "$GS_REPO/config_ampliseq.yml" ]; then
+        echo "sim-gs: set GS_REPO to a clone of github.com/Rounge-lab/GENOMICON-Seq at v1.2.4 (needs Snakefile_ampliseq, config_ampliseq.yml)"
+    fi
+    if [ -f "$PRIMER_DIR/$GS_PRIMER_BED" ]; then
+        echo "sim-gs: $GS_PRIMER_BED: $(awk -F'\t' 'NF >= 7' "$PRIMER_DIR/$GS_PRIMER_BED" | wc -l | tr -d ' ') primers with sequences, $(gs_n_pools) PCR pools; model $GS_ERROR_MODEL; depths [$SIM_DEPTHS]"
+    else
+        echo "sim-gs: primer BED not found: $PRIMER_DIR/$GS_PRIMER_BED"
     fi
     "$PYTHON" -c 'import sys; assert sys.version_info >= (3, 10), sys.version' ||
         { echo "$PYTHON must be Python 3.10 or later"; missing=1; }
@@ -860,7 +1056,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -880,6 +1076,12 @@ main() {
                           run_units sim-art-simulate sim_simulate_unit < <(sim_units) ;;
         sim-art-assemble) require SIM_GENOMES SIM_ORIG REF_FASTA REF_MSA WDL_DIR
                           run_units sim-art-assemble sim_assemble_unit < <(sim_assemble_units) ;;
+        sim-gs-trial)     require SIM_GENOMES SIM_ORIG GS_REPO PRIMER_DIR REF_FASTA REF_MSA WDL_DIR
+                          stage_gs_trial "$@" ;;
+        sim-gs-simulate)  require SIM_GENOMES SIM_ORIG GS_REPO PRIMER_DIR
+                          run_units sim-gs-simulate gs_simulate_unit < <(gs_units) ;;
+        sim-gs-assemble)  require SIM_GENOMES SIM_ORIG GS_REPO PRIMER_DIR REF_FASTA REF_MSA WDL_DIR
+                          run_units sim-gs-assemble gs_assemble_unit < <(gs_assemble_units) ;;
         long-download)    require LONG_SHEET
                           run_units long-download long_download_unit < <(long_ids) ;;
         long-full)        require LONG_SHEET REF_FASTA REF_MSA WDL_DIR PRIMER_DIR

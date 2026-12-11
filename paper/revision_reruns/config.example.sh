@@ -21,6 +21,13 @@ RESUB_SHEET=/path/to/resubsample_runs.csv                          # Run,primer_
 SIM_GENOMES=/path/to/GISAID_Genomes_230814-230919_inputs.csv        # the 70 genomes: EPI_ISL_...,strain
 LONG_SHEET=/path/to/long_read_samples.csv                           # sample_id,sra,platform,primer_bed
 
+# GENOMICON-Seq: a clone of github.com/Rounge-lab/GENOMICON-Seq checked out at v1.2.4 (Snakefile_ampliseq,
+# config_ampliseq.yml); the image is pulled with: docker pull --platform linux/amd64 mimsto86/genomicon-seq:v1.2.4
+GS_REPO=/path/to/GENOMICON-Seq
+# GS_DEPTH_SCALE=1        # set from sim-gs-trial if the depth is off
+# GS_READS_PER_UNIT=2     # 2 if NUM_READS counts read pairs, 1 if reads (check in sim-gs-trial)
+# GS_NCORE=4
+
 # Tools (names on PATH or full paths)
 PYTHON=python3            # 3.10 or later, with numpy
 # MINIWDL=miniwdl
