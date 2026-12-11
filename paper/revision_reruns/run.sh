@@ -533,14 +533,24 @@ gs_parse() {   # sets epi, depth, dir for a GENOMICON-Seq prefix
 
 gs_n_pools() { awk -F'\t' 'NF >= 7 { print $5 }' "$PRIMER_DIR/$GS_PRIMER_BED" | sort -u | wc -l | tr -d ' '; }
 
-# gs_primer_tables DIR: all_primers.csv (name,F_R,seq) and primer_set_<pool>.csv (name) from the primer BED
+# gs_primer_tables DIR: all_primers.csv (name,F_R,seq), primer_set_<pool>.csv (name) and primer_names.csv
+# (bed_name,genomicon_name) from the primer BED. GENOMICON-Seq requires names ending in -F or -R
+# (primer_binding_fragments) and splits names at "_", so SARS-CoV-2_1_LEFT -> SARS-CoV-2-1-F (direction from
+# the strand column).
 gs_primer_tables() {
     local d=$1 bed="$PRIMER_DIR/$GS_PRIMER_BED" i=0 pool
-    awk -F'\t' 'BEGIN { print "name,F_R,seq" } NF >= 7 { print $4 "," ($6 == "-" ? "R" : "F") "," toupper($7) }' "$bed" >"$d/all_primers.csv"
-    for pool in $(awk -F'\t' 'NF >= 7 { print $5 }' "$bed" | sort -u); do
+    awk -F'\t' -v OFS=, 'NF >= 7 {
+            n = $4; gsub(/_(LEFT|RIGHT)/, "", n); gsub(/_/, "-", n)
+            print $4, n "-" ($6 == "-" ? "R" : "F"), ($6 == "-" ? "R" : "F"), toupper($7), $5
+        }' "$bed" >"$d/.primers.tmp"
+    awk -F, 'BEGIN { print "bed_name,genomicon_name" } { print $1 "," $2 }' "$d/.primers.tmp" >"$d/primer_names.csv"
+    awk -F, 'BEGIN { print "name,F_R,seq" } { print $2 "," $3 "," $4 }' "$d/.primers.tmp" >"$d/all_primers.csv"
+    [ "$(cut -d, -f2 "$d/.primers.tmp" | sort | uniq -d | wc -l)" -eq 0 ] || die "primer names not unique after renaming"
+    for pool in $(cut -d, -f5 "$d/.primers.tmp" | sort -u); do
         i=$((i + 1))
-        awk -F'\t' -v p="$pool" 'BEGIN { print "name" } NF >= 7 && $5 == p { print $4 }' "$bed" >"$d/primer_set_$i.csv"
+        awk -F, -v p="$pool" 'BEGIN { print "name" } $5 == p { print $2 }' "$d/.primers.tmp" >"$d/primer_set_$i.csv"
     done
+    rm -f "$d/.primers.tmp"
 }
 
 # gs_config TEMPLATE OUT KEY=value...: the template with those top-level keys replaced (comments kept)
@@ -619,6 +629,7 @@ gs_simulate() {
     done
     n_pairs=$(( $(gzip -dc "$dir/fastq/${prefix}_R1.fastq.gz" | wc -l) / 4 ))
     cp "$work/config.yml" "$dir/fastq/${prefix}.genomicon_config.yml"
+    cp "$work/input_data_ampliseq/primer_names.csv" "$dir/fastq/${prefix}.genomicon_primer_names.csv"
     # the mutations put into the genome copies (positions, copies), kept for checking the evaluation
     n_mut_files=0
     while IFS= read -r f; do
