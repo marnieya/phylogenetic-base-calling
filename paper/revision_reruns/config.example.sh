@@ -24,7 +24,7 @@ LONG_SHEET=/path/to/long_read_samples.csv                           # sample_id,
 # GENOMICON-Seq: a clone of github.com/Rounge-lab/GENOMICON-Seq checked out at v1.2.4 (Snakefile_ampliseq,
 # config_ampliseq.yml); the image is pulled with: docker pull --platform linux/amd64 mimsto86/genomicon-seq:v1.2.4
 GS_REPO=/path/to/GENOMICON-Seq
-# GS_DEPTH_SCALE=1        # set from sim-gs-trial if the depth is off
+# GS_DEPTH_SCALE=2.1      # calibrated on the 10x MiSeq trial (pileup mean / label)
 # GS_READS_PER_UNIT=1     # NUM_READS counts reads (checked in the first sim-gs-trial)
 # GS_NCORE=4
 

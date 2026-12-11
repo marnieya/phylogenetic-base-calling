@@ -13,7 +13,7 @@
 #   sim-art-simulate          ART MiSeq reads from the 70 GISAID genomes at SIM_DEPTHS (the real paper labels)
 #   sim-art-assemble          uBAM + assembly (bwa, min_coverage=0) + pileup + indexing MSA
 #   sim-gs-trial [EPI] [D]    one GENOMICON-Seq simulation + assembly, outside the stage state; prints read counts and depth
-#   sim-gs-simulate           GENOMICON-Seq amplicon reads (ARTIC v5.3.2 PCR, InSilicoSeq NovaSeq) at SIM_DEPTHS
+#   sim-gs-simulate           GENOMICON-Seq amplicon reads (ARTIC v5.3.2 PCR, InSilicoSeq MiSeq) at SIM_DEPTHS
 #   sim-gs-assemble           uBAM + assembly (bwa, min_coverage=0, primer trimming) + pileup + indexing MSA
 #   long-download             long-read runs from the sample sheet (SRA)
 #   long-full                 full-depth long-read assemblies (ground truth) + pileup + MSA
@@ -87,9 +87,13 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${GS_IMAGE:=mimsto86/genomicon-seq:v1.2.4}"
 : "${GS_REPO:=}"                        # clone of github.com/Rounge-lab/GENOMICON-Seq, checked out at v1.2.4
 : "${GS_PRIMER_BED:=ARTIC_v5.3.2_nCoV-2019.primer.bed}"   # in PRIMER_DIR; column 5 = pool, 7 = sequence
-: "${GS_ERROR_MODEL:=novaseq}"          # InSilicoSeq model; NovaSeq = 150 bp reads
-: "${GS_READ_LEN:=150}"                 # read length of that model, for the read count
-: "${GS_DEPTH_SCALE:=1}"                # multiplies NUM_READS; set from the trial if the depth is off
+: "${GS_ERROR_MODEL:=miseq}"            # InSilicoSeq model (this version has HiSeq, NovaSeq, MiSeq): MiSeq = 300 bp reads,
+                                        # which cover the ~400 bp amplicons end to end. GENOMICON-Seq sequences whole
+                                        # amplicons (no tagmentation), so NovaSeq's 150 bp left the middle ~90 bp of every
+                                        # amplicon without reads (trials 2026-12-11).
+: "${GS_READ_LEN:=300}"                 # read length of that model, for the read count
+: "${GS_DEPTH_SCALE:=2.1}"              # multiplies NUM_READS: the 10x MiSeq trial gave pileup mean 4.8 (mates overlap on
+                                        # ~400 bp amplicons; primer trimming), so x2.1 puts the pileup mean near the label
 : "${GS_READS_PER_UNIT:=1}"             # reads per unit of NUM_READS: 1, it counts reads (trial 2026-12-11: 2 x 50 -> 50 pairs)
 : "${GS_NCORE:=4}"
 : "${GS_MUT_RULE:=defining_seq_and_mut}"   # the pipeline's mutation rule; its tables are copied after it runs
