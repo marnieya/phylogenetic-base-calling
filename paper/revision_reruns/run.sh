@@ -90,7 +90,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${GS_ERROR_MODEL:=novaseq}"          # InSilicoSeq model; NovaSeq = 150 bp reads
 : "${GS_READ_LEN:=150}"                 # read length of that model, for the read count
 : "${GS_DEPTH_SCALE:=1}"                # multiplies NUM_READS; set from the trial if the depth is off
-: "${GS_READS_PER_UNIT:=2}"             # reads per unit of NUM_READS: 2 if it counts pairs, 1 if reads (check in the trial)
+: "${GS_READS_PER_UNIT:=1}"             # reads per unit of NUM_READS: 1, it counts reads (trial 2026-12-11: 2 x 50 -> 50 pairs)
 : "${GS_NCORE:=4}"
 # The pipeline needs at least one mutated genome copy: with MUTATION_RATE 0 the mutation step writes empty
 # tables and fragmentation stops ("Expecting a single value"). 1e-5 (the template's value): ~9 mutations over
@@ -577,6 +577,20 @@ open(out, "w").writelines(lines)
 PY
 }
 
+# gs_snakemake WORK_DIR [docker user args] -- [targets]: the pipeline in WORK_DIR (the container's working
+# directory), up to the given targets or, with none, to the end
+gs_snakemake() {
+    local work=$1; shift
+    local dargs=()
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do dargs+=("$1"); shift; done
+    shift
+    "$DOCKER" run --rm --platform linux/amd64 ${dargs[@]+"${dargs[@]}"} \
+        -e HOME=/usr/src/app/pipeline -e XDG_CACHE_HOME=/usr/src/app/pipeline/.cache \
+        -e PATH="/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        --entrypoint /opt/venv/bin/python -v "$work":/usr/src/app/pipeline -w /usr/src/app/pipeline "$GS_IMAGE" \
+        /opt/venv/bin/snakemake -j "$GS_NCORE" -p -s ./Snakefile_ampliseq --configfile ./config.yml "$@"
+}
+
 # gs_simulate PREFIX ROOT: runs GENOMICON-Seq for one unit; reads to ROOT/<EPI>_files/fastq/
 gs_simulate() {
     local prefix=$1 GS_ROOT=$2 epi gname depth dir genome len n_pools num_reads target_pairs seed work uid=() p r f n_pairs extra=() n_mut_files
@@ -612,11 +626,15 @@ gs_simulate() {
         FASTA_FILE="$gname.fa" CIRCULAR=N MUTATION_RATE="$GS_MUTATION_RATE" PRIMERS=all_primers.csv NUM_PCR="$n_pools" \
         NUM_READS="$num_reads" ERROR_MODEL="$GS_ERROR_MODEL" ${extra[@]+"${extra[@]}"}
     if [ "$GS_DOCKER_USER" = 1 ]; then uid=(--user "$(id -u):$(id -g)"); fi
-    "$DOCKER" run --rm --platform linux/amd64 ${uid[@]+"${uid[@]}"} \
-        -e HOME=/usr/src/app/pipeline -e XDG_CACHE_HOME=/usr/src/app/pipeline/.cache \
-        -e PATH="/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-        --entrypoint /opt/venv/bin/python -v "$work":/usr/src/app/pipeline -w /usr/src/app/pipeline "$GS_IMAGE" \
-        /opt/venv/bin/snakemake -j "$GS_NCORE" -p -s ./Snakefile_ampliseq --configfile ./config.yml
+    # in two runs: up to the mutation step, to copy its tables (the pipeline deletes them at the end), then the rest
+    gs_snakemake "$work" ${uid[@]+"${uid[@]}"} -- /usr/src/app/pipeline/Output_data_ampliseq/sample_1/log_folder/Defining_seq_and_mut.log
+    # the mutations put into the genome copies (positions, copies), kept for checking the evaluation
+    n_mut_files=0
+    while IFS= read -r f; do
+        cp "$f" "$dir/fastq/${prefix}.$(basename "$f")"; n_mut_files=$((n_mut_files + 1))
+    done < <(find "$work/Output_data_ampliseq/sample_1" -maxdepth 3 \( -name '*_mutations_table.csv' -o -name '*_sample_table.csv' \) -type f)
+    if [ "$n_mut_files" -eq 0 ]; then echo "warning: no mutation tables found under $work/Output_data_ampliseq/sample_1"; fi
+    gs_snakemake "$work" ${uid[@]+"${uid[@]}"} --
     # both PCR reactions' reads into one pair of FASTQs (gzip members concatenate)
     for r in 1 2; do
         : >"$dir/fastq/${prefix}_R$r.fastq.gz.tmp"
@@ -630,12 +648,6 @@ gs_simulate() {
     n_pairs=$(( $(gzip -dc "$dir/fastq/${prefix}_R1.fastq.gz" | wc -l) / 4 ))
     cp "$work/config.yml" "$dir/fastq/${prefix}.genomicon_config.yml"
     cp "$work/input_data_ampliseq/primer_names.csv" "$dir/fastq/${prefix}.genomicon_primer_names.csv"
-    # the mutations put into the genome copies (positions, copies), kept for checking the evaluation
-    n_mut_files=0
-    while IFS= read -r f; do
-        cp "$f" "$dir/fastq/${prefix}.$(basename "$f")"; n_mut_files=$((n_mut_files + 1))
-    done < <(find "$work/Output_data_ampliseq/sample_1" -maxdepth 3 \( -name '*_mutations_table.csv' -o -name '*_sample_table.csv' \) -type f)
-    if [ "$n_mut_files" -eq 0 ]; then echo "warning: no mutation tables found under $work/Output_data_ampliseq/sample_1"; fi
     printf 'prefix\tgenome_length\tdepth\ttarget_pairs\tNUM_READS_per_PCR\tPCR_reactions\tread_pairs_written\tread_length\tmodel\tdepth_scale\treads_per_unit\tmutation_rate\tseed\timage\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$prefix" "$len" "$depth" "$target_pairs" "$num_reads" "$n_pools" "$n_pairs" "$GS_READ_LEN" "$GS_ERROR_MODEL" \
         "$GS_DEPTH_SCALE" "$GS_READS_PER_UNIT" "$GS_MUTATION_RATE" "$seed" "$GS_IMAGE" >"$dir/fastq/${prefix}.genomicon_params.tsv"
@@ -691,7 +703,22 @@ stage_gs_trial() {
     echo "--- pileup depth (target: $d)"; cat "$root/depth.tsv"
     echo "--- mutation tables (first lines)"
     for f in "$root/${epi}_files/fastq/${prefix}".*_table.csv; do [ -f "$f" ] && { echo "$(basename "$f"): $(($(wc -l <"$f") - 1)) rows"; head -3 "$f"; }; done
-    echo "--- called bases: $(n_called_bases "$root/${epi}_files/$prefix.fasta") of $("$SEQTK" seq "$SIM_ORIG/${epi}_files/$epi.fasta" | awk 'NR == 2 { print length($0) }')"
+    echo "--- assembly vs ground truth (indexing MSA)"
+    "$SEQTK" seq "$root/${epi}_files/${prefix}_gt_ref_msa.fasta" | awk 'NR % 2 == 0' | "$PYTHON" -c '
+import sys
+gt, ref, asm = [l.strip().upper() for l in sys.stdin][:3]
+acgt, gap = set("ACGT"), "-"
+cols = [(g, a) for g, a in zip(gt, asm) if g != gap or a != gap]
+n_gt = sum(g != gap for g, _ in cols)
+n_acgt = sum(a in acgt for _, a in cols)
+n_n = sum(a == "N" for _, a in cols)
+n_gap = sum(a == gap for _, a in cols)
+n_other = len(cols) - n_acgt - n_n - n_gap
+both = [(g, a) for g, a in cols if g in acgt and a in acgt]
+print("ground-truth sites", n_gt, "; assembly ACGT", n_acgt, ", N", n_n, ", other IUPAC", n_other, ", gap", n_gap)
+print("where both are ACGT:", len(both), "sites,", sum(g != a for g, a in both), "differ")
+'
+
 }
 
 # ---------------------------------------------------------------------------

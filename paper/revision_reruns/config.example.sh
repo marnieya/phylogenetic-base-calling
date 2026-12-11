@@ -25,7 +25,7 @@ LONG_SHEET=/path/to/long_read_samples.csv                           # sample_id,
 # config_ampliseq.yml); the image is pulled with: docker pull --platform linux/amd64 mimsto86/genomicon-seq:v1.2.4
 GS_REPO=/path/to/GENOMICON-Seq
 # GS_DEPTH_SCALE=1        # set from sim-gs-trial if the depth is off
-# GS_READS_PER_UNIT=2     # 2 if NUM_READS counts read pairs, 1 if reads (check in sim-gs-trial)
+# GS_READS_PER_UNIT=1     # NUM_READS counts reads (checked in the first sim-gs-trial)
 # GS_NCORE=4
 
 # Tools (names on PATH or full paths)
