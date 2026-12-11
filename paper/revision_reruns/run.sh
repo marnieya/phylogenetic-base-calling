@@ -76,6 +76,10 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${ART_READ_LEN:=215}"
 : "${ART_FRAG_MEAN:=480}"
 : "${ART_FRAG_SD:=1}"
+# ART's default (-nf 1) masks every read-length window holding an N: no reads there, fewer reads than -c asks
+# for, and low depth around each N run of the 45 genomes that have them. 0 = no masking: reads cover the whole
+# genome and carry N where the genome has N (those positions are N in the ground truth too).
+: "${ART_MASK_N:=0}"
 : "${SIM_ASSEMBLY_ARGS:=aligner=bwa min_coverage=0}"   # as for the custom simulation
 
 # GENOMICON-Seq (amplicon mode, Docker image; Snakefile and config template from a clone of the repo)
@@ -450,7 +454,7 @@ sim_parse() {   # sets epi, depth, dir for a sim prefix
 }
 
 sim_simulate_unit() {
-    local prefix=$1 epi depth dir genome len n_pairs seed tmpd r1 r2
+    local prefix=$1 epi depth dir genome len n_pairs seed tmpd r1 r2 f n
     sim_parse "$prefix"
     genome="$SIM_ORIG/${epi}_files/$epi.fasta"
     [ -f "$genome" ] || die "genome not found: $genome"
@@ -462,17 +466,18 @@ sim_simulate_unit() {
     seed=$(printf '%s' "$prefix" | cksum | awk '{ print $1 % 2147483647 }')
     tmpd=$(mktemp -d "$dir/fastq/.art.XXXXXX")
     "$ART" -ss "$ART_PROFILE" -i "$genome" -p -l "$ART_READ_LEN" -m "$ART_FRAG_MEAN" -s "$ART_FRAG_SD" \
-        -c "$n_pairs" -rs "$seed" -na -o "$tmpd/${prefix}_read"
+        -c "$n_pairs" -nf "$ART_MASK_N" -rs "$seed" -na -o "$tmpd/${prefix}_read"
     r1="$tmpd/${prefix}_read1.fq"; r2="$tmpd/${prefix}_read2.fq"
     [ -s "$r1" ] && [ -s "$r2" ] || die "ART did not write $r1 and $r2"
     for f in "$r1" "$r2"; do
-        [ $(( $(wc -l <"$f") / 4 )) -eq "$n_pairs" ] || die "$f: expected $n_pairs reads"
+        n=$(( $(wc -l <"$f") / 4 ))
+        [ "$n" -eq "$n_pairs" ] || die "$f: expected $n_pairs reads, ART wrote $n"
     done
     mv "$r1" "$dir/fastq/${prefix}_read1.fq"
     mv "$r2" "$dir/fastq/${prefix}_read2.fq"
     rm -rf "$tmpd"
-    printf 'prefix\tgenome_length\tdepth\tread_pairs\tread_length\tfragment_mean\tfragment_sd\tprofile\tseed\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$prefix" "$len" "$depth" "$n_pairs" "$ART_READ_LEN" "$ART_FRAG_MEAN" "$ART_FRAG_SD" "$ART_PROFILE" "$seed" \
+    printf 'prefix\tgenome_length\tdepth\tread_pairs\tread_length\tfragment_mean\tfragment_sd\tprofile\tmask_N\tseed\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$prefix" "$len" "$depth" "$n_pairs" "$ART_READ_LEN" "$ART_FRAG_MEAN" "$ART_FRAG_SD" "$ART_PROFILE" "$ART_MASK_N" "$seed" \
         >"$dir/fastq/${prefix}.art_params.tsv"
 }
 
