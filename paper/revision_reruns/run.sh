@@ -952,14 +952,32 @@ stage_tronko_batch() {
     log "next: run tronko-assign and print-PP on Bridges-2 (data dir notes/tronko_jobs/), copy the <prefix>.PP.txt files back, then: $0 tronko-import <folder>"
 }
 
+# print-PP output of the 2023-08-14 database: one line per position of its reference (Wuhan-Hu-1 MN908947.3
+# without the 12-base poly-A tail), four tab-separated probabilities (A C G T), no header. All 2691 preprint
+# prior files have 29891 lines; another count means another database or reference, and positions would not line up.
+: "${TRONKO_PP_ROWS:=29891}"
+
+# pp_file_problem FILE: empty if FILE is a raw print-PP file of TRONKO_PP_ROWS lines, else what is wrong
+pp_file_problem() {
+    awk -F'\t' -v want="$TRONKO_PP_ROWS" '
+        NF != 4 { bad++; if (!first) first = NR }
+        NF == 4 { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9.eE+-]+$/) { bad++; if (!first) first = NR; break } }
+        END {
+            if (NR != want) printf "%d lines, expected %d", NR, want
+            else if (bad) printf "%d lines that are not 4 tab-separated numbers (first: line %d)", bad, first
+        }' "$1"
+}
+
 stage_tronko_import() {
-    local src=${1:-} f prefix dir dest n_new=0 n_same=0 n_unknown=0 n_conflict=0
+    local src=${1:-} f prefix dir dest problem n_new=0 n_same=0 n_unknown=0 n_conflict=0 n_bad=0
     [ -n "$src" ] && [ -d "$src" ] || die "usage: $0 tronko-import <folder with <prefix>.PP.txt files>"
     for f in "$src"/*.PP.txt; do
         [ -e "$f" ] || continue
         prefix=$(basename "$f" .PP.txt)
         dir=$(manifest_dir "$prefix")
         if [ -z "$dir" ]; then echo "not in any batch: $prefix" >&2; n_unknown=$((n_unknown + 1)); continue; fi
+        problem=$(pp_file_problem "$f")
+        if [ -n "$problem" ]; then echo "not imported, $f: $problem" >&2; n_bad=$((n_bad + 1)); continue; fi
         dest="$dir/tronko_PP/raw/$prefix.PP.txt"
         if [ -e "$dest" ]; then
             if cmp -s "$f" "$dest"; then n_same=$((n_same + 1)); else echo "differs from the imported copy, not replaced: $dest" >&2; n_conflict=$((n_conflict + 1)); fi
@@ -969,7 +987,8 @@ stage_tronko_import() {
         copy_to "$f" "$dest"
         n_new=$((n_new + 1))
     done
-    log "imported $n_new; already there $n_same; not in a batch $n_unknown; conflicting $n_conflict"
+    log "imported $n_new; already there $n_same; not in a batch $n_unknown; conflicting $n_conflict; wrong format or length $n_bad"
+    [ "$n_bad" -eq 0 ] || log "files of another length come from another database or reference: check before importing them"
 }
 
 # ---------------------------------------------------------------------------
