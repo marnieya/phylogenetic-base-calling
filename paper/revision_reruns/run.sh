@@ -92,6 +92,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${GS_DEPTH_SCALE:=1}"                # multiplies NUM_READS; set from the trial if the depth is off
 : "${GS_READS_PER_UNIT:=1}"             # reads per unit of NUM_READS: 1, it counts reads (trial 2026-12-11: 2 x 50 -> 50 pairs)
 : "${GS_NCORE:=4}"
+: "${GS_MUT_RULE:=defining_seq_and_mut}"   # the pipeline's mutation rule; its tables are copied after it runs
 # The pipeline needs at least one mutated genome copy: with MUTATION_RATE 0 the mutation step writes empty
 # tables and fragmentation stops ("Expecting a single value"). 1e-5 (the template's value): ~9 mutations over
 # the 1000 copies (ATC/CTA targets, ~850-900 per genome), each in one copy (0.1% of templates); P(none) ~2e-4.
@@ -577,8 +578,8 @@ open(out, "w").writelines(lines)
 PY
 }
 
-# gs_snakemake WORK_DIR [docker user args] -- [targets]: the pipeline in WORK_DIR (the container's working
-# directory), up to the given targets or, with none, to the end
+# gs_snakemake WORK_DIR [docker user args] -- [snakemake args]: the pipeline in WORK_DIR (the container's
+# working directory), to the end or as the extra arguments say (e.g. --until RULE)
 gs_snakemake() {
     local work=$1; shift
     local dargs=()
@@ -593,7 +594,7 @@ gs_snakemake() {
 
 # gs_simulate PREFIX ROOT: runs GENOMICON-Seq for one unit; reads to ROOT/<EPI>_files/fastq/
 gs_simulate() {
-    local prefix=$1 GS_ROOT=$2 epi gname depth dir genome len n_pools num_reads target_pairs seed work uid=() p r f n_pairs extra=() n_mut_files
+    local prefix=$1 GS_ROOT=$2 epi gname depth dir genome len n_pools num_reads target_pairs seed work uid=() p r f n_pairs extra=() n_mut_files read_len_obs
     gs_parse "$prefix"
     genome="$SIM_ORIG/${epi}_files/$epi.fasta"
     [ -f "$genome" ] || die "genome not found: $genome"
@@ -627,7 +628,7 @@ gs_simulate() {
         NUM_READS="$num_reads" ERROR_MODEL="$GS_ERROR_MODEL" ${extra[@]+"${extra[@]}"}
     if [ "$GS_DOCKER_USER" = 1 ]; then uid=(--user "$(id -u):$(id -g)"); fi
     # in two runs: up to the mutation step, to copy its tables (the pipeline deletes them at the end), then the rest
-    gs_snakemake "$work" ${uid[@]+"${uid[@]}"} -- /usr/src/app/pipeline/Output_data_ampliseq/sample_1/log_folder/Defining_seq_and_mut.log
+    gs_snakemake "$work" ${uid[@]+"${uid[@]}"} -- --until "$GS_MUT_RULE"
     # the mutations put into the genome copies (positions, copies), kept for checking the evaluation
     n_mut_files=0
     while IFS= read -r f; do
@@ -646,11 +647,15 @@ gs_simulate() {
         mv "$dir/fastq/${prefix}_R$r.fastq.gz.tmp" "$dir/fastq/${prefix}_R$r.fastq.gz"
     done
     n_pairs=$(( $(gzip -dc "$dir/fastq/${prefix}_R1.fastq.gz" | wc -l) / 4 ))
+    read_len_obs=$(gzip -dc "$dir/fastq/${prefix}_R1.fastq.gz" | awk 'NR % 4 == 2 { n++; s += length($0); if (length($0) > m) m = length($0) } END { if (n) printf "%.0f/%d", s / n, m; else print "NA" }')
     cp "$work/config.yml" "$dir/fastq/${prefix}.genomicon_config.yml"
     cp "$work/input_data_ampliseq/primer_names.csv" "$dir/fastq/${prefix}.genomicon_primer_names.csv"
-    printf 'prefix\tgenome_length\tdepth\ttarget_pairs\tNUM_READS_per_PCR\tPCR_reactions\tread_pairs_written\tread_length\tmodel\tdepth_scale\treads_per_unit\tmutation_rate\tseed\timage\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$prefix" "$len" "$depth" "$target_pairs" "$num_reads" "$n_pools" "$n_pairs" "$GS_READ_LEN" "$GS_ERROR_MODEL" \
-        "$GS_DEPTH_SCALE" "$GS_READS_PER_UNIT" "$GS_MUTATION_RATE" "$seed" "$GS_IMAGE" >"$dir/fastq/${prefix}.genomicon_params.tsv"
+    {
+        printf 'prefix\tgenome_length\tdepth\ttarget_pairs\tNUM_READS_per_PCR\tPCR_reactions\tread_pairs_written\tread_length_setting\tread_length_mean_max_R1\tmodel\tdepth_scale\treads_per_unit\tmutation_rate\tseed\timage\n'
+        printf '%s\t' "$prefix" "$len" "$depth" "$target_pairs" "$num_reads" "$n_pools" "$n_pairs" "$GS_READ_LEN" "$read_len_obs" \
+            "$GS_ERROR_MODEL" "$GS_DEPTH_SCALE" "$GS_READS_PER_UNIT" "$GS_MUTATION_RATE" "$seed"
+        printf '%s\n' "$GS_IMAGE"
+    } >"$dir/fastq/${prefix}.genomicon_params.tsv"
     echo "read pairs: target $target_pairs, written $n_pairs (NUM_READS $num_reads per PCR reaction x $n_pools)"
     cleanup_rundirs "$work"
 }
@@ -691,7 +696,13 @@ stage_gs_trial() {
     prefix=$(gs_prefix "$epi" "$d")
     mkdir -p "$root"
     log "GENOMICON-Seq trial: $prefix in $root (output in $root/trial.log)"
-    if ! ( set -euo pipefail; gs_simulate "$prefix" "$root"; gs_assemble "$prefix" "$root" ) >"$root/trial.log" 2>&1 </dev/null; then
+    # not inside "if !": bash turns errexit off in a condition, even with set -e in the subshell
+    local rc=0
+    set +e
+    ( set -euo pipefail; gs_simulate "$prefix" "$root"; gs_assemble "$prefix" "$root" ) >"$root/trial.log" 2>&1 </dev/null
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
         echo "--- trial failed; the errors in $root/trial.log:"
         grep -n -B12 -A3 "Error in rule\|^error:" "$root/trial.log" | head -60 || tail -n 30 "$root/trial.log"
         die "trial failed; full output in $root/trial.log"
@@ -1046,6 +1057,8 @@ stage_preflight() {
     fi
     if [ -z "$GS_REPO" ] || [ ! -f "$GS_REPO/Snakefile_ampliseq" ] || [ ! -f "$GS_REPO/config_ampliseq.yml" ]; then
         echo "sim-gs: set GS_REPO to a clone of github.com/Rounge-lab/GENOMICON-Seq at v1.2.4 (needs Snakefile_ampliseq, config_ampliseq.yml)"
+    elif ! grep -q "^rule $GS_MUT_RULE:" "$GS_REPO/Snakefile_ampliseq"; then
+        echo "sim-gs: no 'rule $GS_MUT_RULE:' in $GS_REPO/Snakefile_ampliseq; set GS_MUT_RULE to the mutation rule's name (rules: $(grep -o '^rule [A-Za-z_]*' "$GS_REPO/Snakefile_ampliseq" | cut -c6- | tr '\n' ' '))"
     fi
     if [ -f "$PRIMER_DIR/$GS_PRIMER_BED" ]; then
         echo "sim-gs: $GS_PRIMER_BED: $(awk -F'\t' 'NF >= 7' "$PRIMER_DIR/$GS_PRIMER_BED" | wc -l | tr -d ' ') primers with sequences, $(gs_n_pools) PCR pools; model $GS_ERROR_MODEL; depths [$SIM_DEPTHS]"
