@@ -18,7 +18,7 @@
 #   long-download             long-read runs from the sample sheet (SRA)
 #   long-full                 full-depth long-read assemblies (ground truth) + pileup + MSA
 #   long-subsample            long-read subsamples at the preprint depths: assembly + pileup + MSA
-#   tronko-batch [NAME]       one FASTA of new assemblies to place with tronko on Bridges-2
+#   tronko-batch [NAME [DS..]] one FASTA of new assemblies to place with tronko on Bridges-2 (DS: real_resub sim_art sim_gs long_read)
 #   tronko-import DIR         sort print-PP outputs copied back from Bridges-2 into the unit folders
 #   call                      format priors, error_estimate, phylobc call
 #   concat                    one call file per dataset and prior-scaling condition
@@ -881,27 +881,31 @@ stage_real_current() {
 # ---------------------------------------------------------------------------
 # 5) tronko hand-off
 
-# assemblies that get tronko priors: <prefix><TAB><unit folder>
+TRONKO_DATASETS="real_resub sim_art sim_gs long_read"
+
+# assemblies that get tronko priors: <prefix><TAB><unit folder>; only the datasets in $1 (default: all)
 placement_candidates() {
-    local prefix id d epi depth dir run
-    resub_runs | while IFS= read -r run; do
+    local only=${1:-$TRONKO_DATASETS} prefix id d epi depth dir run
+    if in_list real_resub "$only"; then resub_runs | while IFS= read -r run; do
         for d in $REAL_SUB_DEPTHS; do
             if [ -e "$STATE/real-resub-assemble/${run}_sub$d.mincov3.done" ]; then
                 printf '%s\t%s\n' "${run}_sub$d" "$OUT/real_resub/${run}_files"
             fi
         done
-    done
-    if [ -n "${SIM_GENOMES:-}" ]; then
+    done; fi
+    if [ -n "${SIM_GENOMES:-}" ] && in_list sim_art "$only"; then
         sim_units | while IFS= read -r prefix; do
             sim_parse "$prefix"
             if [ -e "$STATE/sim-art-assemble/$prefix.done" ]; then printf '%s\t%s\n' "$prefix" "$dir"; fi
         done
+    fi
+    if [ -n "${SIM_GENOMES:-}" ] && in_list sim_gs "$only"; then
         gs_units | while IFS= read -r prefix; do
             gs_parse "$prefix"
             if [ -e "$STATE/sim-gs-assemble/$prefix.done" ]; then printf '%s\t%s\n' "$prefix" "$dir"; fi
         done
     fi
-    if [ -n "${LONG_SHEET:-}" ] && [ -f "${LONG_SHEET:-}" ]; then
+    if [ -n "${LONG_SHEET:-}" ] && [ -f "${LONG_SHEET:-}" ] && in_list long_read "$only"; then
         long_ids | while IFS= read -r id; do
             dir="$OUT/long_read/${id}_files"
             if [ -e "$STATE/long-full/$id.done" ]; then printf '%s\t%s\n' "$id" "$dir"; fi
@@ -917,8 +921,11 @@ manifest_dir() {
     cat "$OUT"/tronko_batches/*.tsv 2>/dev/null | awk -F'\t' -v p="$1" '$1 == p { print $2; exit }'
 }
 
+# tronko-batch [NAME [DATASET...]]: DATASETs from $TRONKO_DATASETS (default: all of them)
 stage_tronko_batch() {
-    local name=${1:-batch_$(date +%Y%m%d_%H%M%S)}
+    local name=${1:-batch_$(date +%Y%m%d_%H%M%S)}; shift || true
+    local only="${*:-$TRONKO_DATASETS}" ds
+    for ds in $only; do in_list "$ds" "$TRONKO_DATASETS" || die "unknown dataset: $ds (choose from: $TRONKO_DATASETS)"; done
     local bdir="$OUT/tronko_batches" prefix dir n_new=0 n_placed=0 n_pending=0 n_empty=0 seq
     mkdir -p "$bdir"
     [ ! -e "$bdir/$name.fasta" ] || die "$bdir/$name.fasta exists; choose another name"
@@ -933,7 +940,7 @@ stage_tronko_batch() {
         printf '>%s\n%s\n' "$prefix" "$seq" >>"$bdir/$name.fasta.tmp"
         printf '%s\t%s\n' "$prefix" "$dir" >>"$bdir/$name.tsv.tmp"
         n_new=$((n_new + 1))
-    done < <(placement_candidates)
+    done < <(placement_candidates "$only")
     if [ "$n_new" -eq 0 ]; then
         rm -f "$bdir/$name.fasta.tmp" "$bdir/$name.tsv.tmp"
         log "nothing new to place (already placed: $n_placed, in an earlier batch without priors yet: $n_pending, no called bases: $n_empty)"
