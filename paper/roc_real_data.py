@@ -53,7 +53,7 @@ ALL_CONDITION_COLORS = {
 }
 
 SUBSAMPLE_ORDER = ["sub0.8", "sub1", "sub3", "sub5", "sub10", "sub20", "full"]
-# Deliberately 6 depths, not the full 11 aggregate_coverage.sh's REAL_DEPTHS
+# Deliberately 6 depths, not the full 11 aggregate_depth.py's REAL_DEPTHS
 # sweeps (sub0.2/sub0.5/sub2/sub4/sub15 also excluded) -- a scope decision
 # made back when the real-data call files themselves were compiled, not a
 # plotting-side filter: the 11-depth series got unwieldy and repetitive
@@ -62,7 +62,7 @@ SUBSAMPLE_ORDER = ["sub0.8", "sub1", "sub3", "sub5", "sub10", "sub20", "full"]
 # ever run for these 6 real depths. The call files have no rows at all for
 # the other 5 -- confirmed by briefly widening this list to all 11, which
 # produced entirely empty crossover/aggregate entries for exactly those 5,
-# for every condition. The coverage pipeline (aggregate_coverage.sh /
+# for every condition. The coverage pipeline (aggregate_depth.py /
 # coverage_data.py) intentionally keeps its own, wider REAL_DEPTHS
 # independent of this list -- coverage was measured at all 11 depths even
 # though base-calling wasn't, and showing that extra spread in the

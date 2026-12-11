@@ -9,8 +9,11 @@ Two sources of per-site depth:
   strip_read_markers). These are the reads the PP calls use: mpileup has
   already dropped bases below its minimum base quality (13 by default) and,
   where it detects overlapping mates, keeps one of the two.
-- coverage_data.summarize_depth_categories: the aggregated coverage tables
-  (bedtools genomecov: every aligned read, both mates where a pair overlaps).
+- coverage_data.summarize_depth_categories: an aggregated depth table, as
+  built from the pileups by aggregate_depth.py (same depths as above). The
+  preprint's tables came from viral-ngs' coverage plots instead (bedtools
+  genomecov: every aligned read, both mates where a pair overlaps), which
+  overstate the depth the calls see (2026-12-10: pileup mean ~0.65x theirs).
 """
 
 import os
@@ -59,16 +62,16 @@ def summarize_counts(counts, top=DEPTH_CATEGORY_TOP):
     return out
 
 
-def pileup_depth_counts(path, genome_length=GENOME_LENGTH):
+def pileup_depths(path, genome_length=GENOME_LENGTH):
     """
-    {depth: number of sites} over positions 1..genome_length of one mpileup
-    file, depth = the reads phylobc would use at that position. Positions
-    missing from the file have depth 0, as do lines whose depth column is 0
-    (mpileup prints '*' as the bases there). Also returns how many lines'
-    column 4 differs from that count (mpileup versions differ in whether
-    column 4 counts reads before or after the base-quality filter).
+    Per-position depth of one mpileup file: a list of genome_length ints
+    (index 0 = position 1), depth = the reads phylobc would use at that
+    position. Positions missing from the file have depth 0, as do lines whose
+    depth column is 0 (mpileup prints '*' as the bases there). Also returns
+    how many lines' column 4 differs from that count (mpileup versions differ
+    in whether column 4 counts reads before or after the base-quality filter).
     """
-    depth = {}
+    depths = [0] * genome_length
     n_col4_differs = 0
     with open(path) as f:
         for line in f:
@@ -79,10 +82,15 @@ def pileup_depth_counts(path, genome_length=GENOME_LENGTH):
             d = 0 if fields[3] == "0" else len(strip_read_markers(fields[4]))
             if fields[3] != str(d):
                 n_col4_differs += 1
-            depth[pos] = d
+            depths[pos - 1] = d
+    return depths, n_col4_differs
+
+
+def pileup_depth_counts(path, genome_length=GENOME_LENGTH):
+    """{depth: number of sites} over positions 1..genome_length of one mpileup
+    file (see pileup_depths), and the number of lines whose column 4 differs."""
+    depths, n_col4_differs = pileup_depths(path, genome_length)
     counts = {}
-    for d in depth.values():
+    for d in depths:
         counts[d] = counts.get(d, 0) + 1
-    if genome_length > len(depth):
-        counts[0] = counts.get(0, 0) + genome_length - len(depth)
     return counts, n_col4_differs

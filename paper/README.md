@@ -4,7 +4,7 @@ Evaluation and figure code for the paper. Not part of the installed `phylobc` pa
 
 ```
 get_subsample_n_reads.py               # read counts for each subsampling depth
-aggregate_coverage.sh {real|sim|all} <dir>
+python aggregate_depth.py {real|sim|all} <dir>   # per-position depth tables from the pileups
 python plot_main_figures.py            # main ROC-like curves and coverage figures
 python plot_supp_figures.py            # supplemental figures
 ```

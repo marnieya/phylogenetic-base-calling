@@ -9,11 +9,11 @@ plus numpy):
       --out <dir>/depth_categories_pileup.tsv
   One row per pileup; sample = the file name without _piledup.txt.
 
-From the aggregated coverage tables made by aggregate_coverage.sh (every
-aligned read, including both mates where a pair overlaps; needs the plotting
-environment):
-  python summarize_depth_categories.py --real all_coverage_plots_real.txt \
-      --sim all_coverage_plots_sim.txt --out-dir <dir>
+From aggregated depth tables (needs the plotting environment): the pileup
+tables from aggregate_depth.py, or the preprint's all_coverage_plots_*.txt
+(bedtools genomecov: every aligned read, both mates where a pair overlaps):
+  python summarize_depth_categories.py --real all_depth_pileup_real.txt \
+      --sim all_depth_pileup_sim.txt --out-dir <dir>
   -> depth_categories_real.tsv (Run, depth, ...), depth_categories_sim.tsv
      (sample_id, error_rate, depth, ...)
 """
@@ -80,8 +80,8 @@ def main():
     p.add_argument("--pileups", nargs="+", metavar="PILEUP", help="mpileup files (<sample>_piledup.txt)")
     p.add_argument("--out", help="output TSV for --pileups")
     p.add_argument("--genome-length", type=int, default=dc.GENOME_LENGTH)
-    p.add_argument("--real", help="all_coverage_plots_real.txt")
-    p.add_argument("--sim", help="all_coverage_plots_sim.txt")
+    p.add_argument("--real", help="aggregated real table (all_depth_pileup_real.txt)")
+    p.add_argument("--sim", help="aggregated sim table (all_depth_pileup_sim.txt)")
     p.add_argument("--out-dir", help="output folder for --real/--sim")
     p.add_argument("--top", type=int, default=dc.DEPTH_CATEGORY_TOP,
                    help="last category is '>= TOP reads' (default %(default)s)")

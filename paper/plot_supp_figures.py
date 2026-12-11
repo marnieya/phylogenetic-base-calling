@@ -35,13 +35,13 @@ CLAUDE.md's "Crossover analysis" section for how the two differ). The
 plain, call-rate-based version is pp_sa_crossover_callrate.csv, produced by
 plot_main_figures.py.
 
-Also produces a "coverage plot" figure (position vs. avg_depth, plus a
-coverage-by-quality-flag row) from coverage_only/'s aggregated coverage
-tables, via coverage_data.py -- a separate, plot-agnostic data pipeline
-paralleling roc_real_data.py/roc_sim_data.py but for
-coverage_only/aggregate_coverage.sh's output rather than the call files.
-See coverage_data.py and coverage_only/CLAUDE.md for how those tables are
-built/read; see the "Coverage plots" section below for how it's drawn.
+Also produces a "coverage plot" figure (position vs. depth, plus a
+coverage-by-quality-flag row) from coverage_only/'s aggregated depth tables,
+via coverage_data.py -- a separate, plot-agnostic data pipeline paralleling
+roc_real_data.py/roc_sim_data.py but for aggregate_depth.py's output (depth
+per position from the samtools pileups, the reads the PP calls use) rather
+than the call files. See aggregate_depth.py and coverage_data.py for how
+those tables are built/read; see the "Coverage plots" section below for how it's drawn.
 This part of the script builds its own small pickle cache
 (COVERAGE_CACHE_PATH), separate from plot_main_figures.py's, since reading
 the two coverage tables it needs (real, sim -- the replicate table is no
@@ -52,7 +52,7 @@ Produces plot files written to OUTPUT_DIR ("supp_figures/"):
 sa_pp_all_by_run.pdf, one sim_sa_pp_err_<error_rate>_by_run.pdf per
 error_rate the simulated data has (three as of this writing -- beta0.001,
 beta0.004, beta0.007 -- but discovered from the data, not hardcoded),
-pp_sa_crossover_accuracy.csv, and coverage_all.pdf (simulated/real coverage
+pp_sa_crossover_accuracy.csv, and coverage_all_pileup.pdf (simulated/real coverage
 stacked into one 3-row figure -- the third row splitting real coverage by
 quality-flag category (pass/caution/mask); skipped, with a message, if
 coverage_only/'s aggregated tables aren't present). More supplemental
@@ -75,7 +75,9 @@ import coverage_data
 from plot_common import N_THRESHOLDS, _PP_MARKER, GENOME_LENGTH
 
 OUTPUT_DIR = "supp_figures"
-COVERAGE_CACHE_PATH = "plot_supp_coverage_cache.pkl"  # --rebuild-coverage to force re-read
+# Separate from the preprint's cache (plot_supp_coverage_cache.pkl, built from
+# the bedtools coverage tables), so that one is never loaded for these plots.
+COVERAGE_CACHE_PATH = "plot_supp_pileup_depth_cache.pkl"  # --rebuild-coverage to force re-read
 
 # Max columns for these grid figures (through mainfig._make_row_grid with
 # n_cols=3), so this project's whole-genome/all-conditions supplemental
@@ -452,8 +454,8 @@ def pp_sa_crossover_accuracy(mean_stats, mean_thr_stats):
 
 
 # ---------------------------------------------------------------------------
-# Coverage plots (position vs. avg_depth, from coverage_only/'s aggregated
-# tables -- see coverage_data.py and coverage_only/CLAUDE.md)
+# Coverage plots (position vs. pileup depth, from coverage_only/'s aggregated
+# tables -- see aggregate_depth.py and coverage_data.py)
 # ---------------------------------------------------------------------------
 
 _COVERAGE_FIG_WIDTH_IN  = 10.0
@@ -495,7 +497,7 @@ def _draw_coverage_real(ax, depth_cols, mean_by_depth):
         ax.plot(_COVERAGE_X, mean_by_depth[c], color=_COVERAGE_DEPTH_COLORS[c],
                  linewidth=_COVERAGE_LW, label=coverage_data.fmt_depth_col(c))
     ax.set_xlabel("Position", fontsize=lfs)
-    ax.set_ylabel("Mean avg_depth (across Runs)", fontsize=lfs)
+    ax.set_ylabel("Mean depth (across Runs)", fontsize=lfs)
     ax.tick_params(labelsize=lfs - 1)
     ax.legend(fontsize=lfs, title="Depth", title_fontsize=lfs, ncol=2,
               loc="upper left", bbox_to_anchor=(1.01, 1.0))
@@ -520,7 +522,7 @@ def _draw_coverage_sim(ax, depth_cols, error_rates, mean_by_error_depth):
             ax.plot(_COVERAGE_X, mean_by_error_depth[er][c], color=_COVERAGE_DEPTH_COLORS[c],
                      linestyle=linestyles[er], linewidth=_COVERAGE_LW)
     ax.set_xlabel("Position", fontsize=lfs)
-    ax.set_ylabel("Mean avg_depth (across sample_ids)", fontsize=lfs)
+    ax.set_ylabel("Mean depth (across sample_ids)", fontsize=lfs)
     ax.tick_params(labelsize=lfs - 1)
 
     color_handles = [Line2D([0], [0], color=_COVERAGE_DEPTH_COLORS[c], linewidth=_COVERAGE_LW,
@@ -651,7 +653,7 @@ def _draw_coverage_by_filter(axes, per_run_filter_depth, depth_groups=_COVERAGE_
         ax.set_title(" / ".join(f"{d[3:]}x" for d in depths), fontsize=lfs + 1)
         ax.tick_params(labelsize=lfs - 1)
 
-    axes[0].set_ylabel("Mean avg_depth (per sample)", fontsize=lfs)
+    axes[0].set_ylabel("Mean depth (per sample)", fontsize=lfs)
 
     handles = [Line2D([0], [0], marker="o", color="w",
                        markerfacecolor=_COVERAGE_FILTER_COLORS[v], markersize=lfs, label=v)
@@ -706,7 +708,7 @@ def coverage_all(real_depth_cols, real_mean_by_depth,
     approach needs no post-draw pixel measurement, at the cost of only
     working for a short one-line label (a taller label could overflow its
     fixed-height strip, which pixel measurement would size correctly).
-    Output: coverage_all.pdf
+    Output: coverage_all_pileup.pdf
     """
     lfs = 8
     height_ratios = _COVERAGE_ALL_ROW_HEIGHT_RATIOS
@@ -741,7 +743,7 @@ def coverage_all(real_depth_cols, real_mean_by_depth,
     ax_f3 = fig.add_subplot(gs3[1, 2])
     _draw_coverage_by_filter((ax_f1, ax_f2, ax_f3), per_run_filter_depth)
 
-    filename = _out("coverage_all.pdf")
+    filename = _out("coverage_all_pileup.pdf")
     plt.savefig(filename, bbox_inches="tight")
     plt.close(fig)
     print(f"Written {filename}")
@@ -789,8 +791,8 @@ if __name__ == "__main__":
                                      coverage_data.SIM_COVERAGE_PATH)
     )
     if not coverage_ready:
-        print("Skipping coverage plots -- coverage_only/'s aggregated tables not found "
-              "(run coverage_only/aggregate_coverage.sh first).")
+        print("Skipping coverage plots -- coverage_only/'s aggregated depth tables not found "
+              "(run aggregate_depth.py first).")
     else:
         # The flat depth list read_real_coverage_by_filter needs -- every
         # depth _COVERAGE_DEPTH_GROUPS' panels use, derived from that

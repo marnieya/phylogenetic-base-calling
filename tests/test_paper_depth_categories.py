@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "paper"))
 import coverage_data  # noqa: E402
+import aggregate_depth  # noqa: E402
 import depth_categories  # noqa: E402
 import summarize_depth_categories  # noqa: E402
 
@@ -95,7 +96,57 @@ def test_parse_label():
 
 def test_depth_categories_does_not_need_plotting_libraries():
     import subprocess
-    code = ("import sys; sys.path.insert(0, %r); import depth_categories, summarize_depth_categories; "
+    code = ("import sys; sys.path.insert(0, %r); import depth_categories, summarize_depth_categories, aggregate_depth; "
             "print('matplotlib' in sys.modules)") % os.path.join(os.path.dirname(__file__), "..", "paper")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip()
     assert out == "False"
+
+
+# ---------------------------------------------------------------------------
+# aggregate_depth.py: per-position depth tables from pileups
+
+def _pileup(path, depth_by_pos):
+    """A pileup with depth_by_pos[pos] '.' reads at each listed position."""
+    path.write_text("".join(f"MN908947.3\t{pos}\tA\t{d}\t{'.' * d}\t{'I' * d}\n"
+                            for pos, d in depth_by_pos.items()))
+
+
+def test_aggregate_real_from_pileups(tmp_path):
+
+    run_dir = tmp_path / "SRR1_files"
+    run_dir.mkdir()
+    _pileup(run_dir / "SRR1_sub1_piledup.txt", {1: 1, 3: 2})
+    _pileup(run_dir / "SRR1_piledup.txt", {1: 5, 2: 6, 3: 7})
+    (tmp_path / "SRR2_files").mkdir()  # no pileups: skipped
+    _pileup(tmp_path / "SRR2_files" / "SRR2_piledup.txt", {1: 1})
+    out = tmp_path / "real.txt"
+    aggregate_depth.aggregate_real(str(tmp_path), str(out), depths=["1", "full"], genome_length=3)
+    assert out.read_text().splitlines() == [
+        "Run\tpos\tavg_depth_1x\tavg_depth_full",
+        "SRR1\t1\t1\t5",
+        "SRR1\t2\t0\t6",
+        "SRR1\t3\t2\t7",
+    ]
+    # coverage_data reads it like the old coverage tables
+    _, _, rows = coverage_data.summarize_depth_categories(str(out))
+    assert [(r["Run"], r["depth"], r["mean_depth"]) for r in rows] == [("SRR1", "1x", 1.0), ("SRR1", "full", 6.0)]
+
+
+def test_aggregate_sim_from_pileups(tmp_path):
+
+    d = tmp_path / "EPI_ISL_1_files"
+    d.mkdir()
+    for e, base in (("beta0.001", 1), ("beta0.007", 3)):
+        for depth in ("1", "5"):
+            _pileup(d / f"EPI_ISL_1_err_{e}.simulated_{depth}x_cov_piledup.txt",
+                    {1: base * int(depth), 2: base})
+    out = tmp_path / "sim.txt"
+    aggregate_depth.aggregate_sim(str(tmp_path), str(out), depths=["5", "1"],
+                                  error_rates=["beta0.001", "beta0.007"], genome_length=2)
+    assert out.read_text().splitlines() == [
+        "sample_id\terror_rate\tpos\tavg_depth_5x\tavg_depth_1x",
+        "EPI_ISL_1\tbeta0.001\t1\t5\t1",
+        "EPI_ISL_1\tbeta0.001\t2\t1\t1",
+        "EPI_ISL_1\tbeta0.007\t1\t15\t3",
+        "EPI_ISL_1\tbeta0.007\t2\t3\t3",
+    ]

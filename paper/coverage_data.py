@@ -1,8 +1,10 @@
 """
-Coverage-data pipeline: reads the aggregated coverage tables produced
-by coverage_only/aggregate_coverage.sh (see coverage_only/CLAUDE.md for how
-those are built and their exact column layout) and computes the per-position
-summaries plot_supp_figures.py's coverage plots need. Plot-agnostic, same
+Coverage-data pipeline: reads the aggregated per-position depth tables
+built from the samtools pileups by aggregate_depth.py (the reads the PP calls
+use) and computes the per-position summaries plot_supp_figures.py's coverage
+plots need. The preprint's tables (all_coverage_plots_*.txt, from viral-ngs'
+coverage plots: bedtools genomecov, both mates counted where a pair overlaps)
+have the same column layout and can still be read by passing their path. Plot-agnostic, same
 separation as roc_real_data.py / roc_sim_data.py.
 
 Both input files are large (real: ~2.4M rows / 81 Runs, sim: ~5.9M rows
@@ -12,9 +14,8 @@ rather than csv.reader/pandas, and the readers accumulate running
 value.
 
 Assumes (not re-validated row by row) that every Run/sample contributes
-exactly one row per position 1..GENOME_LENGTH, matching how
-aggregate_coverage.sh builds these files from per-position coverage_plot.txt
-inputs.
+exactly one row per position 1..GENOME_LENGTH, as aggregate_depth.py
+writes them.
 
 read_real_coverage_by_filter is the exception to the "running (sum, count)
 per position" streaming pattern above: it collapses across positions within
@@ -28,8 +29,8 @@ from array import array
 from plot_common import GENOME_LENGTH
 
 COVERAGE_DIR = "coverage_only"
-REAL_COVERAGE_PATH = f"{COVERAGE_DIR}/all_coverage_plots_real.txt"
-SIM_COVERAGE_PATH  = f"{COVERAGE_DIR}/all_coverage_plots_sim.txt"
+REAL_COVERAGE_PATH = f"{COVERAGE_DIR}/all_depth_pileup_real.txt"
+SIM_COVERAGE_PATH  = f"{COVERAGE_DIR}/all_depth_pileup_sim.txt"
 
 # Canonical depth-column order -- real's is the superset (sim's depths are
 # a strict subset, sharing the same "avg_depth_<D>x" naming: sim never has
@@ -153,7 +154,7 @@ def read_real_coverage_by_filter(pos_filter, depth_cols, path=REAL_COVERAGE_PATH
     """
     Per-Run, per-FILTER-category mean avg_depth at each of `depth_cols`, for
     plot_supp_figures.py's "coverage by quality flag" violin row (the bottom
-    row of coverage_all.pdf) -- unlike read_real_coverage's cross-Run,
+    row of coverage_all_pileup.pdf) -- unlike read_real_coverage's cross-Run,
     per-position means, this keeps one value per (Run, filter_value,
     depth_col): the mean avg_depth, *for that Run alone*, across every
     position carrying that FILTER value. `pos_filter` is
@@ -209,17 +210,16 @@ def read_real_coverage_by_filter(pos_filter, depth_cols, path=REAL_COVERAGE_PATH
 
 # ---------------------------------------------------------------------------
 # Per-sample depth distribution (categories in depth_categories.py): one
-# summary per (sample, depth column) of the aggregated coverage tables. These
-# depths come from bedtools genomecov in viral-ngs' plot_coverage: every
-# aligned read, including both mates where a pair overlaps; for the reads the
-# PP calls actually use, summarize the pileups instead
-# (depth_categories.pileup_depth_counts).
+# summary per (sample, depth column) of an aggregated depth table -- the
+# pileup tables from aggregate_depth.py, or the preprint's coverage tables
+# (bedtools genomecov: both mates counted where a pair overlaps).
 
 def summarize_depth_categories(path, top=None):
     """
-    Reads an aggregated coverage table (all_coverage_plots_real.txt, with id
-    column Run, or all_coverage_plots_sim.txt, with id columns sample_id and
-    error_rate; then pos, then one avg_depth_<D>x column per depth) and
+    Reads an aggregated depth table (all_depth_pileup_real.txt, with id
+    column Run, or all_depth_pileup_sim.txt, with id columns sample_id and
+    error_rate, or the preprint's all_coverage_plots_*.txt; then pos, then
+    one avg_depth_<D>x column per depth) and
     summarizes each (sample, depth column) over all its positions.
 
     Returns (id_cols, depth_cols, rows); each row is a dict with the id
