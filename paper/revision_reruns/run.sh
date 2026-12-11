@@ -98,10 +98,10 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${GS_NCORE:=4}"
 : "${GS_MUT_RULE:=defining_seq_and_mut}"   # the pipeline's mutation rule; its tables are copied after it runs
 # The pipeline needs at least one mutated genome copy: with MUTATION_RATE 0 the mutation step writes empty
-# tables and fragmentation stops ("Expecting a single value"). 1e-5 (the template's value): ~9 mutations over
-# the 1000 copies (ATC/CTA targets, ~850-900 per genome), each in one copy (0.1% of templates); P(none) ~2e-4.
-# The mutation tables are kept with the reads.
-: "${GS_MUTATION_RATE:=1e-5}"
+# tables and fragmentation stops ("Expecting a single value"). The rate is per base per genome copy (trial at 1e-5:
+# 286 mutations, 262 of 1000 copies mutated, each mutation in one copy). 1e-6: ~30 single-copy mutations (each at
+# 0.1% of templates), ~3% of copies mutated, P(none) ~e^-30. The mutation tables are kept with the reads.
+: "${GS_MUTATION_RATE:=1e-6}"
 : "${GS_DOCKER_USER:=1}"                # 1: run the container as the current user (files in OUT stay yours)
 : "${GS_CONFIG:=}"                      # extra config overrides, "KEY=value;KEY=value" (e.g. FRAGMENT_LENGTH=250:550)
 : "${GS_ASSEMBLY_ARGS:=aligner=bwa min_coverage=0 skip_mark_dupes=true}"   # + trim_coords_bed = the primer BED
