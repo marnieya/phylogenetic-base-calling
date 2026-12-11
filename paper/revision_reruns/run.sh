@@ -678,10 +678,13 @@ stage_gs_trial() {
     root="$OUT/sim_gs_trial/$(date +%Y%m%d_%H%M%S)"
     prefix=$(gs_prefix "$epi" "$d")
     mkdir -p "$root"
-    log "GENOMICON-Seq trial: $prefix in $root"
-    if ! ( set -euo pipefail; gs_simulate "$prefix" "$root"; gs_assemble "$prefix" "$root" ) 2>&1 | tee "$root/trial.log"; then
-        die "trial failed; see $root/trial.log"
+    log "GENOMICON-Seq trial: $prefix in $root (output in $root/trial.log)"
+    if ! ( set -euo pipefail; gs_simulate "$prefix" "$root"; gs_assemble "$prefix" "$root" ) >"$root/trial.log" 2>&1 </dev/null; then
+        echo "--- trial failed; the errors in $root/trial.log:"
+        grep -n -B12 -A3 "Error in rule\|^error:" "$root/trial.log" | head -60 || tail -n 30 "$root/trial.log"
+        die "trial failed; full output in $root/trial.log"
     fi
+    log "GENOMICON-Seq trial finished"
     pile="$root/${epi}_files/${prefix}_piledup.txt"
     "$PYTHON" "$REPO/paper/summarize_depth_categories.py" --top 5 --pileups "$pile" --out "$root/depth.tsv" >/dev/null
     echo "--- reads"; cat "$root/${epi}_files/fastq/${prefix}.genomicon_params.tsv"
@@ -973,6 +976,7 @@ stage_status() {
     local s d n_done n_failed f running
     [ -d "$STATE" ] || { log "nothing run yet ($STATE)"; return 0; }
     for d in "$STATE"/*/; do
+        [ -d "$d" ] || continue
         s=$(basename "$d")
         case "$s" in *.lock) continue ;; esac
         n_done=$(find "$d" -name '*.done' | wc -l | tr -d ' ')
@@ -1129,4 +1133,5 @@ main() {
     esac
 }
 
-main "$@"
+# on one line: bash reads a script as it runs, so a git pull during a run cannot feed it new lines afterwards
+main "$@"; exit
