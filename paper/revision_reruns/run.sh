@@ -95,7 +95,11 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${GS_DEPTH_SCALE:=2.1}"              # multiplies NUM_READS: the 10x MiSeq trial gave pileup mean 4.8 (mates overlap on
                                         # ~400 bp amplicons; primer trimming), so x2.1 puts the pileup mean near the label
 : "${GS_READS_PER_UNIT:=1}"             # reads per unit of NUM_READS: 1, it counts reads (trial 2026-12-11: 2 x 50 -> 50 pairs)
-: "${GS_NCORE:=4}"
+: "${GS_NCORE:=4}"                     # cores each pipeline step uses (config NCORE)
+# Snakemake jobs inside a unit: 1. The pipeline's merging_fastas_and_cleanup step writes temp_fasta.fasta(.gz) in the
+# shared working folder, so the two PCR reactions' steps clash when they run at once (seen with -j 4: "already
+# exists; not overwritten", "file size changed while zipping", missing output). The README also uses -j 1.
+: "${GS_SNAKEMAKE_JOBS:=1}"
 : "${GS_MUT_RULE:=defining_seq_and_mut}"   # the pipeline's mutation rule; its tables are copied after it runs
 # The pipeline needs at least one mutated genome copy: with MUTATION_RATE 0 the mutation step writes empty
 # tables and fragmentation stops ("Expecting a single value"). The rate is per base per genome copy (trial at 1e-5:
@@ -593,7 +597,7 @@ gs_snakemake() {
         -e HOME=/usr/src/app/pipeline -e XDG_CACHE_HOME=/usr/src/app/pipeline/.cache \
         -e PATH="/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         --entrypoint /opt/venv/bin/python -v "$work":/usr/src/app/pipeline -w /usr/src/app/pipeline "$GS_IMAGE" \
-        /opt/venv/bin/snakemake -j "$GS_NCORE" -p -s ./Snakefile_ampliseq --configfile ./config.yml "$@"
+        /opt/venv/bin/snakemake -j "$GS_SNAKEMAKE_JOBS" -p -s ./Snakefile_ampliseq --configfile ./config.yml "$@"
 }
 
 # gs_simulate PREFIX ROOT: runs GENOMICON-Seq for one unit; reads to ROOT/<EPI>_files/fastq/
