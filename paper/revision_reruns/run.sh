@@ -1273,9 +1273,11 @@ stage_status() {
 stage_preflight() {
     local t v missing=0 n total
     require OUT ORIG_ROOT REAL_ORIG SIM_ORIG REF_FASTA REF_MSA PRIMER_DIR WDL_DIR REAL_SUB_SHEET SIM_GENOMES
-    for t in "$MINIWDL" "$MAFFT" "$SEQTK" "$SAMTOOLS" "$PYTHON" make; do
+    for t in "$MAFFT" "$SEQTK" "$SAMTOOLS" "$PYTHON" make; do
         command -v "$t" >/dev/null || { echo "missing tool: $t"; missing=1; }
     done
+    # not needed by the ONT stages, which may run in a separate (artic) environment
+    command -v "$MINIWDL" >/dev/null || echo "missing tool (assemblies with assemble_refbased: real-*, sim-*-assemble, paired-illumina-*): $MINIWDL"
     command -v "$ART" >/dev/null || echo "missing tool (sim-art-simulate): $ART"
     command -v "$FASTERQ_DUMP" >/dev/null || echo "missing tool (ont-download): $FASTERQ_DUMP"
     if command -v "$ARTIC" >/dev/null; then echo "ont: $("$ARTIC" -v 2>&1 | tail -1)"; else echo "missing tool (ont-full, ont-subsample): $ARTIC"; fi
