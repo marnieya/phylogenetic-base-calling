@@ -15,7 +15,8 @@
 #   sim-gs-trial [EPI] [D]    one GENOMICON-Seq simulation + assembly, outside the stage state; prints read counts and depth
 #   sim-gs-simulate           GENOMICON-Seq amplicon reads (ARTIC v5.3.2 PCR, InSilicoSeq MiSeq) at SIM_DEPTHS
 #   sim-gs-assemble           uBAM + assembly (bwa, min_coverage=0, primer trimming) + pileup + indexing MSA
-#   ont-download              ONT runs of ONT_SHEET (+ the Illumina runs of paired specimens), merged per specimen
+#   ont-download              ONT runs of ONT_SHEET, merged per specimen
+#   paired-illumina-download  the Illumina runs of paired specimens, merged per mate (mates checked in step)
 #   ont-full                  ONT full depth: ARTIC pipeline (Clair3), min depth 20 (ground truth) + pileup + MSA
 #   ont-subsample             ONT subsamples at ONT_SUB_DEPTHS: ARTIC pipeline, min depth 3 + pileup + MSA
 #   paired-illumina-full      Illumina full depth of paired specimens (assemble_refbased, min_coverage 20) + pileup
@@ -774,12 +775,14 @@ paired_labels() {   # ONT label <TAB> Illumina label, for specimens with Illumin
 ont_dir() { echo "$OUT/real_ont/${1}_files"; }
 pil_dir() { echo "$OUT/real_illumina_paired/${1}_files"; }
 
-# fetch_runs OUTDIR RUN... : fasterq-dump each run into OUTDIR/<run>*.fastq
+# fetch_runs OUTDIR RUN... : fasterq-dump each run into OUTDIR. Default split mode (--split-3): paired runs give
+# <run>_1.fastq and <run>_2.fastq in step, and reads whose mate is missing go to <run>.fastq (not used for paired
+# runs). --split-files would put those reads into _1/_2 and put the mates out of step.
 fetch_runs() {
     local outdir=$1 run; shift
     mkdir -p "$outdir"
     for run in "$@"; do
-        "$FASTERQ_DUMP" --skip-technical --split-files --outdir "$outdir" "$run"
+        "$FASTERQ_DUMP" --skip-technical --outdir "$outdir" "$run"
     done
 }
 
@@ -800,10 +803,19 @@ ont_download_unit() {
     gzip -c "$dir/fastq/$l.fastq.tmp" >"$dir/fastq/$l.fastq.gz.tmp" && mv "$dir/fastq/$l.fastq.gz.tmp" "$dir/fastq/$l.fastq.gz"
     rm -rf "$tmpd" "$dir/fastq/$l.fastq.tmp"
     echo "ONT reads: $(( $(gzip -dc "$dir/fastq/$l.fastq.gz" | wc -l) / 4 )) from ${runs[*]}"
-    il=$(ont_field "$l" illumina_label)
-    [ -n "$il" ] || return 0
-    idir=$(pil_dir "$il")
+}
+
+pil_download_units() {
+    local l il
+    paired_labels | while IFS="$(printf '\t')" read -r l il; do echo "$il"; done
+}
+
+# the Illumina runs of a paired specimen, merged per mate; both mate files must have the same number of reads
+pil_download_unit() {
+    local il=$1 l idir tmpd ilruns r m n1 n2
+    l=$(ont_label_of "$il"); idir=$(pil_dir "$il")
     IFS=';' read -r -a ilruns <<<"$(ont_field "$l" illumina_runs)"
+    [ "${#ilruns[@]}" -gt 0 ] && [ -n "${ilruns[0]}" ] || die "no Illumina runs for $il"
     mkdir -p "$idir/fastq"
     tmpd=$(mktemp -d "$idir/fastq/.download.XXXXXX")
     fetch_runs "$tmpd" "${ilruns[@]}"
@@ -813,10 +825,15 @@ ont_download_unit() {
             [ -f "$tmpd/${r}_$m.fastq" ] || die "no mate $m for Illumina run $r (single-end?)"
             cat "$tmpd/${r}_$m.fastq" >>"$idir/fastq/${il}_$m.fastq.tmp"
         done
-        mv "$idir/fastq/${il}_$m.fastq.tmp" "$idir/fastq/${il}_$m.fastq"
+    done
+    n1=$(( $(wc -l <"$idir/fastq/${il}_1.fastq.tmp") / 4 )); n2=$(( $(wc -l <"$idir/fastq/${il}_2.fastq.tmp") / 4 ))
+    [ "$n1" -eq "$n2" ] || die "mate files differ: $n1 vs $n2 reads"
+    for m in 1 2; do mv "$idir/fastq/${il}_$m.fastq.tmp" "$idir/fastq/${il}_$m.fastq"; done
+    for r in "${ilruns[@]}"; do
+        if [ -f "$tmpd/$r.fastq" ]; then echo "$r: $(( $(wc -l <"$tmpd/$r.fastq") / 4 )) reads without a mate, not used"; fi
     done
     rm -rf "$tmpd"
-    echo "Illumina read pairs: $(( $(wc -l <"$idir/fastq/${il}_1.fastq") / 4 )) from ${ilruns[*]}"
+    echo "Illumina read pairs: $n1 from ${ilruns[*]}"
 }
 
 # artic_scheme_args LABEL: the primer-scheme arguments of artic minion
@@ -931,7 +948,7 @@ ont_subsample_unit() {
 pil_full_units() {
     local l il
     paired_labels | while IFS="$(printf '\t')" read -r l il; do
-        if [ -e "$STATE/ont-download/$l.done" ]; then echo "$il"; fi
+        if [ -e "$STATE/paired-illumina-download/$il.done" ]; then echo "$il"; fi
     done
 }
 
@@ -1379,7 +1396,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -1411,6 +1428,8 @@ main() {
                           run_units ont-full ont_full_unit < <(ont_full_units) ;;
         ont-subsample)    require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
                           run_units ont-subsample ont_subsample_unit < <(ont_subsample_units) ;;
+        paired-illumina-download) require ONT_SHEET
+                          run_units paired-illumina-download pil_download_unit < <(pil_download_units) ;;
         paired-illumina-full) require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR WDL_DIR
                           run_units paired-illumina-full pil_full_unit < <(pil_full_units) ;;
         paired-illumina-subsample) require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR WDL_DIR
