@@ -19,7 +19,7 @@ REAL_SUB_SHEET=/path/to/subsample_ubam_paths_20260318.csv          # Run,ubam_pa
 RESUB_SHEET=/path/to/resubsample_runs.csv                          # Run,primer_scheme: subsampling redone
 # REAL_FASTQ_DIR=$REAL_ORIG                                        # full-depth FASTQs, if not in REAL_ORIG
 SIM_GENOMES=/path/to/GISAID_Genomes_230814-230919_inputs.csv        # the 70 genomes: EPI_ISL_...,strain
-LONG_SHEET=/path/to/long_read_samples.csv                           # sample_id,sra,platform,primer_bed
+ONT_SHEET=/path/to/ont_samples.csv                                 # see ont_samples.example.csv
 
 # GENOMICON-Seq: a clone of github.com/Rounge-lab/GENOMICON-Seq checked out at v1.2.4 (Snakefile_ampliseq,
 # config_ampliseq.yml); the image is pulled with: docker pull --platform linux/amd64 mimsto86/genomicon-seq:v1.2.4
@@ -33,6 +33,9 @@ PYTHON=python3            # 3.10 or later, with numpy
 # MINIWDL=miniwdl
 # ART=art_illumina
 # FASTERQ_DUMP=fasterq-dump
+# ARTIC=artic             # ARTIC field bioinformatics >= 1.12 (Clair3); models: artic_get_models
+# ARTIC_THREADS=4
+# ARTIC_MODEL_DIR=
 
 # Load on the server
 JOBS=5                    # units at a time

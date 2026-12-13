@@ -1,0 +1,4 @@
+label,dataset,specimen,ont_runs,illumina_runs,illumina_label,artic_scheme,clair3_model,min_length,max_length,illumina_primer_bed,chemistry
+ERR0000001,PairedStudy,SAMEA0000001,ERR0000001,ERR0000002,ERR0000002,artic-sars-cov-2/400/v3.0.0,r941_prom_hac_g360+g422,400,700,ARTIC_v3_nCoV-2019.primer.bed,R9.4.1
+SRR0000003,PairedStudy,SAMN0000003,SRR0000003;SRR0000004,SRR0000005;SRR0000006,SRR0000005,artic-sars-cov-2/400/v3.0.0,r941_prom_hac_g360+g422,400,700,ARTIC_v3_nCoV-2019.primer.bed,R9.4.1
+ERR0000007,OntOnly,SAMEA0000007,ERR0000007,,,bed:Midnight-ONT_V3.primer.bed,r1041_e82_400bps_hac_v430,250,1500,,R10.4.1

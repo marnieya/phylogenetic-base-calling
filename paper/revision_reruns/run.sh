@@ -15,10 +15,13 @@
 #   sim-gs-trial [EPI] [D]    one GENOMICON-Seq simulation + assembly, outside the stage state; prints read counts and depth
 #   sim-gs-simulate           GENOMICON-Seq amplicon reads (ARTIC v5.3.2 PCR, InSilicoSeq MiSeq) at SIM_DEPTHS
 #   sim-gs-assemble           uBAM + assembly (bwa, min_coverage=0, primer trimming) + pileup + indexing MSA
-#   long-download             long-read runs from the sample sheet (SRA)
-#   long-full                 full-depth long-read assemblies (ground truth) + pileup + MSA
-#   long-subsample            long-read subsamples at the preprint depths: assembly + pileup + MSA
-#   tronko-batch [NAME [DS..]] one FASTA of new assemblies to place with tronko on Bridges-2 (DS: real_resub sim_art sim_gs long_read)
+#   ont-download              ONT runs of ONT_SHEET (+ the Illumina runs of paired specimens), merged per specimen
+#   ont-full                  ONT full depth: ARTIC pipeline (Clair3), min depth 20 (ground truth) + pileup + MSA
+#   ont-subsample             ONT subsamples at ONT_SUB_DEPTHS: ARTIC pipeline, min depth 3 + pileup + MSA
+#   paired-illumina-full      Illumina full depth of paired specimens (assemble_refbased, min_coverage 20) + pileup
+#   paired-illumina-subsample their subsamples (03-18 read counts), min_coverage 3 + pileup + MSA
+#   paired-xgt                MSAs against the other platform's full-depth consensus (independent ground truth)
+#   tronko-batch [NAME [DS..]] one FASTA of new assemblies to place with tronko (DS: real_resub sim_art sim_gs real_ont real_illumina_paired)
 #   tronko-import DIR         sort print-PP outputs copied back from Bridges-2 into the unit folders
 #   call                      format priors, error_estimate, phylobc call
 #   concat                    one call file per dataset and prior-scaling condition
@@ -58,7 +61,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 # Depths used by the preprint figures
 : "${REAL_SUB_DEPTHS:=0.8 1 3 5 10 20}"
 : "${SIM_DEPTHS:=0.8 1 3 5 10 20}"         # new simulations (ART, GENOMICON-Seq) at the real paper labels
-: "${LONG_SUB_DEPTHS:=0.8 1 3 5 10 20}"
+: "${ONT_SUB_DEPTHS:=${REAL_SUB_DEPTHS}}"   # ONT and paired-Illumina subsamples: the real paper labels
 
 # Every real subsample label (the coverage figures use all of them; the base calls use REAL_SUB_DEPTHS)
 : "${REAL_ALL_DEPTHS:=0.2 0.5 0.8 1 2 3 4 5 10 15 20}"
@@ -110,10 +113,14 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${GS_CONFIG:=}"                      # extra config overrides, "KEY=value;KEY=value" (e.g. FRAGMENT_LENGTH=250:550)
 : "${GS_ASSEMBLY_ARGS:=aligner=bwa min_coverage=0 skip_mark_dupes=true}"   # + trim_coords_bed = the primer BED
 
-# Long reads
-: "${LONG_ALIGNER:=minimap2}"
-: "${LONG_FULL_MINCOV:=20}"             # as for the real full-depth assemblies
-: "${LONG_SUB_MINCOV:=3}"               # as for the real subsamples
+# ONT (ARTIC field bioinformatics, v1.12: Clair3; medaka was removed in 1.5.1). The sample sheet gives each
+# specimen's runs, primer scheme, Clair3 model and read-length window (ont_samples.example.csv).
+: "${ARTIC:=artic}"
+: "${ARTIC_THREADS:=4}"
+: "${ARTIC_MODEL_DIR:=}"                # --model-dir, if the Clair3 models are not in the artic environment
+: "${ARTIC_EXTRA_ARGS:=}"
+: "${ONT_FULL_MINDEPTH:=20}"            # coverage mask of the full-depth (ground-truth) consensus, as min_coverage 20
+: "${ONT_SUB_MINDEPTH:=3}"              # subsamples, as min_coverage 3 for the real Illumina subsamples
 : "${SUBSAMPLE_SEED:=1000}"             # seqtk sample seed, as in the preprint
 
 export OMP_NUM_THREADS=1
@@ -316,10 +323,11 @@ real_mincov_units() {
     done
 }
 
-# assemble_real_sub PREFIX MIN_COVERAGE UBAM PRIMER_BED RUN_DIR DEST [pileup]
-# a real subsample assembled as in the preprint, with its indexing MSA against the preprint's ground truth
+# assemble_real_sub PREFIX MIN_COVERAGE UBAM PRIMER_BED RUN_DIR DEST [pileup] [GROUND_TRUTH]
+# a real subsample assembled as in the preprint, with its indexing MSA against the ground truth (default: the
+# preprint's, REAL_ORIG/<SRR>_files/<SRR>.fasta)
 assemble_real_sub() {
-    local prefix=$1 mc=$2 ubam=$3 bed=$4 rundir=$5 dest=$6 with_pileup=${7:-}
+    local prefix=$1 mc=$2 ubam=$3 bed=$4 rundir=$5 dest=$6 with_pileup=${7:-} gt=${8:-}
     local srr=${prefix%%_sub*}
     [ -f "$ubam" ] || die "uBAM not found: $ubam"
     [ -f "$PRIMER_DIR/$bed" ] || die "primer BED not found: $PRIMER_DIR/$bed"
@@ -328,7 +336,7 @@ assemble_real_sub() {
         reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" \
         min_coverage="$mc" $REAL_SUB_ASSEMBLY_ARGS trim_coords_bed="$PRIMER_DIR/$bed"
     collect_assembly "$rundir" "$dest" "$prefix" "$with_pileup"
-    build_msa "$dest/${prefix}_gt_ref_msa.fasta" "$REAL_ORIG/${srr}_files/$srr.fasta" "$dest/$prefix.fasta"
+    build_msa "$dest/${prefix}_gt_ref_msa.fasta" "${gt:-$REAL_ORIG/${srr}_files/$srr.fasta}" "$dest/$prefix.fasta"
     echo "called bases: $(n_called_bases "$dest/$prefix.fasta")"
     cleanup_rundirs "$rundir"
 }
@@ -741,84 +749,270 @@ print("where both are ACGT:", len(both), "sites,", sum(g != a for g, a in both),
 }
 
 # ---------------------------------------------------------------------------
-# 4) Long reads. Sample sheet columns: sample_id,sra,platform,primer_bed
+# 4) ONT (ARTIC pipeline) and the Illumina runs of specimens sequenced on both platforms.
+#    ONT_SHEET columns (header names): label, dataset, specimen, ont_runs (';'-separated), illumina_runs (';',
+#    empty if unpaired), illumina_label, artic_scheme (name/length/version from the primer-scheme index, or
+#    bed:<file in PRIMER_DIR> with REF_FASTA), clair3_model, min_length, max_length, illumina_primer_bed, chemistry.
+#    label = the specimen's first ONT run; illumina_label = its first Illumina run. Folders: real_ont/<label>_files,
+#    real_illumina_paired/<illumina_label>_files. Each specimen's runs on one platform are merged.
 
-long_ids() { awk -F, 'NR > 1 && $1 != "" { print $1 }' "$LONG_SHEET"; }
+ont_labels() { awk -F, 'NR > 1 && $1 != "" { print $1 }' "$ONT_SHEET" | tr -d '\r'; }
 
-long_field() {   # long_field SAMPLE_ID COLUMN (2 = sra, 3 = platform, 4 = primer_bed)
-    awk -F, -v s="$1" -v c="$2" 'NR > 1 && $1 == s { print $c; exit }' "$LONG_SHEET" | tr -d '\r'
+ont_field() {   # ont_field LABEL COLUMN_NAME
+    awk -F, -v l="$1" -v c="$2" 'NR == 1 { for (i = 1; i <= NF; i++) { gsub(/\r/, "", $i); h[$i] = i }; next }
+        $1 == l { if (c in h) { v = $h[c]; gsub(/\r/, "", v); print v }; exit }' "$ONT_SHEET"
 }
 
-long_assembly_args() {   # long_assembly_args SAMPLE_ID MIN_COVERAGE
-    local bed
-    bed=$(long_field "$1" 4)
-    printf 'min_coverage=%s aligner=%s skip_mark_dupes=true' "$2" "$LONG_ALIGNER"
-    if [ -n "$bed" ]; then printf ' trim_coords_bed=%s' "$PRIMER_DIR/$bed"; fi
+paired_labels() {   # ONT label <TAB> Illumina label, for specimens with Illumina runs
+    local l il
+    ont_labels | while IFS= read -r l; do
+        il=$(ont_field "$l" illumina_label)
+        if [ -n "$il" ]; then printf '%s\t%s\n' "$l" "$il"; fi
+    done
 }
 
-long_download_unit() {
-    local id=$1 sra dir tmpd f
-    sra=$(long_field "$id" 2)
-    [ -n "$sra" ] || die "no SRA accession for $id"
-    dir="$OUT/long_read/${id}_files"
+ont_dir() { echo "$OUT/real_ont/${1}_files"; }
+pil_dir() { echo "$OUT/real_illumina_paired/${1}_files"; }
+
+# fetch_runs OUTDIR RUN... : fasterq-dump each run into OUTDIR/<run>*.fastq
+fetch_runs() {
+    local outdir=$1 run; shift
+    mkdir -p "$outdir"
+    for run in "$@"; do
+        "$FASTERQ_DUMP" --skip-technical --split-files --outdir "$outdir" "$run"
+    done
+}
+
+ont_download_unit() {
+    local l=$1 dir il idir tmpd runs ilruns r f n
+    dir=$(ont_dir "$l")
+    IFS=';' read -r -a runs <<<"$(ont_field "$l" ont_runs)"
+    [ "${#runs[@]}" -gt 0 ] && [ -n "${runs[0]}" ] || die "no ONT runs for $l"
     mkdir -p "$dir/fastq"
     tmpd=$(mktemp -d "$dir/fastq/.download.XXXXXX")
-    "$FASTERQ_DUMP" --skip-technical --outdir "$tmpd" "$sra"
-    f=$(one_file "$tmpd" "*.fastq")
-    mv "$f" "$dir/fastq/$id.fastq"
+    fetch_runs "$tmpd" "${runs[@]}"
+    : >"$dir/fastq/$l.fastq.tmp"
+    for r in "${runs[@]}"; do
+        n=0
+        for f in "$tmpd/$r".fastq "$tmpd/${r}_1.fastq"; do [ -f "$f" ] && { cat "$f" >>"$dir/fastq/$l.fastq.tmp"; n=1; }; done
+        [ "$n" = 1 ] || die "fasterq-dump wrote no FASTQ for $r"
+    done
+    gzip -c "$dir/fastq/$l.fastq.tmp" >"$dir/fastq/$l.fastq.gz.tmp" && mv "$dir/fastq/$l.fastq.gz.tmp" "$dir/fastq/$l.fastq.gz"
+    rm -rf "$tmpd" "$dir/fastq/$l.fastq.tmp"
+    echo "ONT reads: $(( $(gzip -dc "$dir/fastq/$l.fastq.gz" | wc -l) / 4 )) from ${runs[*]}"
+    il=$(ont_field "$l" illumina_label)
+    [ -n "$il" ] || return 0
+    idir=$(pil_dir "$il")
+    IFS=';' read -r -a ilruns <<<"$(ont_field "$l" illumina_runs)"
+    mkdir -p "$idir/fastq"
+    tmpd=$(mktemp -d "$idir/fastq/.download.XXXXXX")
+    fetch_runs "$tmpd" "${ilruns[@]}"
+    for m in 1 2; do
+        : >"$idir/fastq/${il}_$m.fastq.tmp"
+        for r in "${ilruns[@]}"; do
+            [ -f "$tmpd/${r}_$m.fastq" ] || die "no mate $m for Illumina run $r (single-end?)"
+            cat "$tmpd/${r}_$m.fastq" >>"$idir/fastq/${il}_$m.fastq.tmp"
+        done
+        mv "$idir/fastq/${il}_$m.fastq.tmp" "$idir/fastq/${il}_$m.fastq"
+    done
     rm -rf "$tmpd"
+    echo "Illumina read pairs: $(( $(wc -l <"$idir/fastq/${il}_1.fastq") / 4 )) from ${ilruns[*]}"
 }
 
-long_full_units() {
-    local id
-    long_ids | while IFS= read -r id; do
-        if [ -e "$STATE/long-download/$id.done" ]; then echo "$id"; fi
+# artic_scheme_args LABEL: the primer-scheme arguments of artic minion
+artic_scheme_args() {
+    local sch name len ver
+    sch=$(ont_field "$1" artic_scheme)
+    case "$sch" in
+        bed:*) printf -- '--bed %s --ref %s' "$PRIMER_DIR/${sch#bed:}" "$REF_FASTA" ;;
+        */*/*) name=${sch%%/*}; len=${sch#*/}; len=${len%%/*}; ver=${sch##*/}
+               printf -- '--scheme-name %s --scheme-length %s --scheme-version %s' "$name" "$len" "$ver" ;;
+        *) die "$1: artic_scheme must be name/length/version or bed:<file>, not '$sch'" ;;
+    esac
+}
+
+# run_artic LABEL PREFIX READS MIN_DEPTH DEST: artic minion in its own folder; collects the consensus, the
+# primer-trimmed BAM and its pileup into DEST as PREFIX.fasta, PREFIX.bam, PREFIX_piledup.txt
+run_artic() {
+    local l=$1 prefix=$2 reads=$3 mindepth=$4 dest=$5 rdir model a b
+    rdir="$OUT/real_ont/runs/${prefix}_artic"
+    if [ -e "$rdir" ]; then mv "$rdir" "$rdir.failed.$(date +%Y%m%d_%H%M%S)"; fi
+    mkdir -p "$rdir" "$dest"
+    model=$(ont_field "$l" clair3_model)
+    [ -n "$model" ] || die "$l: no clair3_model in the sheet (the SRA read headers carry no basecall model)"
+    # shellcheck disable=SC2046,SC2086
+    ( cd "$rdir" && "$ARTIC" minion --threads "$ARTIC_THREADS" --min-depth "$mindepth" --model "$model" \
+        ${ARTIC_MODEL_DIR:+--model-dir "$ARTIC_MODEL_DIR"} $(artic_scheme_args "$l") $ARTIC_EXTRA_ARGS \
+        --read-file "$reads" "$prefix" )
+    [ -s "$rdir/$prefix.consensus.fasta" ] || die "artic wrote no $prefix.consensus.fasta"
+    # positions are only comparable if the scheme's reference is REF_FASTA (Wuhan-Hu-1)
+    if [ -f "$rdir/$prefix.reference.fasta" ]; then
+        a=$(seq_of "$rdir/$prefix.reference.fasta"); b=$(seq_of "$REF_FASTA")
+        [ "$a" = "$b" ] || die "the primer scheme's reference differs from REF_FASTA (${#a} vs ${#b} bp)"
+    fi
+    copy_to "$rdir/$prefix.consensus.fasta" "$dest/$prefix.fasta"
+    copy_to "$rdir/$prefix.primertrimmed.rg.sorted.bam" "$dest/$prefix.bam"
+    "$SAMTOOLS" mpileup -f "$REF_FASTA" "$dest/$prefix.bam" >"$dest/${prefix}_piledup.txt.tmp.$$"
+    mv "$dest/${prefix}_piledup.txt.tmp.$$" "$dest/${prefix}_piledup.txt"
+    for f in summary.tsv amplicons.tsv coverage_mask.txt minion.log.txt; do
+        if [ -f "$rdir/$prefix.$f" ]; then copy_to "$rdir/$prefix.$f" "$dest/$prefix.artic.$f"; fi
+    done
+    echo "called bases: $(n_called_bases "$dest/$prefix.fasta")"
+    cleanup_rundirs "$rdir"
+}
+
+ont_full_units() {
+    local l
+    ont_labels | while IFS= read -r l; do
+        if [ -e "$STATE/ont-download/$l.done" ]; then echo "$l"; fi
     done
 }
 
-long_full_unit() {
-    local id=$1 dir runs platform ubam
-    dir="$OUT/long_read/${id}_files"
-    runs="$OUT/long_read/runs"
-    platform=$(long_field "$id" 3 | tr '[:lower:]' '[:upper:]')
-    fastq_to_ubam "$runs/${id}_ubam" "$id" "$platform" "$dir/fastq/$id.fastq"
-    ubam=$(one_file "$runs/${id}_ubam/out/unmapped_bam" "*.bam")
-    # shellcheck disable=SC2046
-    run_miniwdl "$runs/${id}_assembly" "$WDL_DIR/assemble_refbased.wdl" \
-        reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" $(long_assembly_args "$id" "$LONG_FULL_MINCOV")
-    collect_assembly "$runs/${id}_assembly" "$dir" "$id" pileup
-    build_msa "$dir/${id}_pwise_msa.fasta" "$dir/$id.fasta"
-    echo "called bases: $(n_called_bases "$dir/$id.fasta")"
-    cleanup_rundirs "$runs/${id}_ubam" "$runs/${id}_assembly"
+ont_full_unit() {
+    local l=$1 dir lo hi stats
+    dir=$(ont_dir "$l")
+    lo=$(ont_field "$l" min_length); hi=$(ont_field "$l" max_length)
+    [ -n "$lo" ] && [ -n "$hi" ] || die "$l: no min_length/max_length in the sheet"
+    # read-length window of the scheme (as artic guppyplex --min-length/--max-length); kept for the subsamples
+    stats=$("$PYTHON" - "$dir/fastq/$l.fastq.gz" "$dir/fastq/$l.filtered.fastq.gz" "$lo" "$hi" <<'PY'
+import gzip, sys
+src, dst, lo, hi = sys.argv[1], sys.argv[2] + ".tmp", int(sys.argv[3]), int(sys.argv[4])
+n_in = n = bases = 0
+with gzip.open(src, "rt") as f, gzip.open(dst, "wt") as out:
+    while True:
+        rec = [f.readline() for _ in range(4)]
+        if not rec[0]:
+            break
+        n_in += 1
+        L = len(rec[1].rstrip("\n"))
+        if lo <= L <= hi:
+            out.write("".join(rec)); n += 1; bases += L
+import os
+os.replace(dst, sys.argv[2])
+print(n_in, n, bases, round(bases / n) if n else 0)
+PY
+)
+    read -r n_in n_kept bases mean_len <<<"$stats"
+    [ "$n_kept" -gt 0 ] || die "$l: no reads within $lo-$hi bp"
+    run_artic "$l" "$l" "$dir/fastq/$l.filtered.fastq.gz" "$ONT_FULL_MINDEPTH" "$dir"
+    build_msa "$dir/${l}_pwise_msa.fasta" "$dir/$l.fasta"
+    printf 'label\treads\treads_in_window\twindow\tbases_in_window\tmean_length\tscheme\tclair3_model\tmin_depth\tartic_version\n%s\t%s\t%s\t%s-%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$l" "$n_in" "$n_kept" "$lo" "$hi" "$bases" "$mean_len" "$(ont_field "$l" artic_scheme)" "$(ont_field "$l" clair3_model)" \
+        "$ONT_FULL_MINDEPTH" "$("$ARTIC" -v 2>&1 | tail -1)" >"$dir/fastq/$l.read_params.tsv"
 }
 
-long_subsample_units() {
-    local id d
-    long_ids | while IFS= read -r id; do
-        [ -e "$STATE/long-full/$id.done" ] || continue
-        for d in $LONG_SUB_DEPTHS; do echo "${id}_sub$d"; done
+ont_subsample_units() {
+    local l d
+    ont_labels | while IFS= read -r l; do
+        [ -e "$STATE/ont-full/$l.done" ] || continue
+        for d in $ONT_SUB_DEPTHS; do echo "${l}_sub$d"; done
     done
 }
 
-long_subsample_unit() {
-    local prefix=$1
-    local id=${prefix%_sub*} d=${prefix##*_sub}
-    local dir runs platform n_reads ubam
-    dir="$OUT/long_read/${id}_files"
-    runs="$OUT/long_read/runs"
-    platform=$(long_field "$id" 3 | tr '[:lower:]' '[:upper:]')
-    n_reads=$("$PYTHON" "$REPO/paper/get_subsample_n_reads.py" "$d" "$dir/${id}_assembly_outputs.json")
-    "$SEQTK" sample -s"$SUBSAMPLE_SEED" "$dir/fastq/$id.fastq" "$n_reads" >"$dir/fastq/$prefix.fq.tmp.$$"
-    mv "$dir/fastq/$prefix.fq.tmp.$$" "$dir/fastq/$prefix.fq"
-    fastq_to_ubam "$runs/${prefix}_ubam" "$prefix" "$platform" "$dir/fastq/$prefix.fq"
+# ONT subsample: depth x consensus length / mean read length (of the reads in the length window) reads,
+# seqtk sample -s SUBSAMPLE_SEED; ARTIC with min depth 3
+ont_subsample_unit() {
+    local prefix=$1 l=${1%_sub*} d=${1##*_sub} dir mean_len glen n
+    dir=$(ont_dir "$l")
+    mean_len=$(awk -F'\t' 'NR == 2 { print $6 }' "$dir/fastq/$l.read_params.tsv")
+    glen=$("$SEQTK" seq "$dir/$l.fasta" | awk 'NR == 2 { print length($0) }')
+    n=$(awk -v d="$d" -v g="$glen" -v m="$mean_len" 'BEGIN { x = d * g / m; printf "%d", (x == int(x)) ? x : int(x) + 1 }')
+    [ "$n" -gt 0 ] || die "0 reads for $prefix"
+    "$SEQTK" sample -s"$SUBSAMPLE_SEED" "$dir/fastq/$l.filtered.fastq.gz" "$n" | gzip -c >"$dir/fastq/$prefix.fastq.gz.tmp"
+    mv "$dir/fastq/$prefix.fastq.gz.tmp" "$dir/fastq/$prefix.fastq.gz"
+    printf 'prefix\tdepth\treads\tmean_length\tgenome_length\tseed\n%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$prefix" "$d" "$n" "$mean_len" "$glen" "$SUBSAMPLE_SEED" >"$dir/fastq/$prefix.subsample_params.tsv"
+    run_artic "$l" "$prefix" "$dir/fastq/$prefix.fastq.gz" "$ONT_SUB_MINDEPTH" "$dir"
+    build_msa "$dir/${prefix}_gt_ref_msa.fasta" "$dir/$l.fasta" "$dir/$prefix.fasta"
+}
+
+# --- Illumina side of paired specimens: as the real runs (03-18 procedure)
+
+pil_full_units() {
+    local l il
+    paired_labels | while IFS="$(printf '\t')" read -r l il; do
+        if [ -e "$STATE/ont-download/$l.done" ]; then echo "$il"; fi
+    done
+}
+
+ont_label_of() { awk -F, -v il="$1" 'NR == 1 { for (i = 1; i <= NF; i++) { gsub(/\r/, "", $i); h[$i] = i }; next }
+    { v = $h["illumina_label"]; gsub(/\r/, "", v) } v == il { print $1; exit }' "$ONT_SHEET"; }
+
+pil_full_unit() {
+    local il=$1 l dir runs bed ubam
+    l=$(ont_label_of "$il"); dir=$(pil_dir "$il"); runs="$OUT/real_illumina_paired/runs"
+    bed=$(ont_field "$l" illumina_primer_bed)
+    [ -f "$PRIMER_DIR/$bed" ] || die "Illumina primer BED not found: $PRIMER_DIR/$bed"
+    fastq_to_ubam "$runs/${il}_full_ubam" "$il" ILLUMINA "$dir/fastq/${il}_1.fastq" "$dir/fastq/${il}_2.fastq"
+    ubam=$(one_file "$runs/${il}_full_ubam/out/unmapped_bam" "*.bam")
+    copy_to "$ubam" "$dir/$il.unmapped.bam"
+    # shellcheck disable=SC2086
+    run_miniwdl "$runs/${il}_full_assembly" "$WDL_DIR/assemble_refbased.wdl" \
+        reads_unmapped_bams="$dir/$il.unmapped.bam" reference_fasta="$REF_FASTA" \
+        min_coverage="$REAL_FULL_MINCOV" $REAL_SUB_ASSEMBLY_ARGS trim_coords_bed="$PRIMER_DIR/$bed"
+    collect_assembly "$runs/${il}_full_assembly" "$dir" "$il" pileup
+    build_msa "$dir/${il}_pwise_msa.fasta" "$dir/$il.fasta"
+    echo "called bases: $(n_called_bases "$dir/$il.fasta")"
+    cleanup_rundirs "$runs/${il}_full_ubam" "$runs/${il}_full_assembly"
+}
+
+pil_subsample_units() {
+    local l il d
+    paired_labels | while IFS="$(printf '\t')" read -r l il; do
+        [ -e "$STATE/paired-illumina-full/$il.done" ] || continue
+        for d in $ONT_SUB_DEPTHS; do echo "${il}_sub$d"; done
+    done
+}
+
+pil_subsample_unit() {
+    local prefix=$1 il=${1%_sub*} d=${1##*_sub} l dir runs bed n_pairs ubam
+    l=$(ont_label_of "$il"); dir=$(pil_dir "$il"); runs="$OUT/real_illumina_paired/runs"
+    bed=$(ont_field "$l" illumina_primer_bed)
+    n_pairs=$("$PYTHON" "$REPO/paper/get_subsample_n_reads.py" "$d" "$dir/${il}_assembly_outputs.json")
+    "$SEQTK" sample -s"$SUBSAMPLE_SEED" "$dir/fastq/${il}_1.fastq" "$n_pairs" >"$dir/fastq/${prefix}_1.fq.tmp.$$"
+    "$SEQTK" sample -s"$SUBSAMPLE_SEED" "$dir/fastq/${il}_2.fastq" "$n_pairs" >"$dir/fastq/${prefix}_2.fq.tmp.$$"
+    mv "$dir/fastq/${prefix}_1.fq.tmp.$$" "$dir/fastq/${prefix}_1.fq"; mv "$dir/fastq/${prefix}_2.fq.tmp.$$" "$dir/fastq/${prefix}_2.fq"
+    printf 'prefix\tdepth\tread_pairs\tseed\n%s\t%s\t%s\t%s\n' "$prefix" "$d" "$n_pairs" "$SUBSAMPLE_SEED" >"$dir/fastq/$prefix.subsample_params.tsv"
+    fastq_to_ubam "$runs/${prefix}_ubam" "$prefix" ILLUMINA "$dir/fastq/${prefix}_1.fq" "$dir/fastq/${prefix}_2.fq"
     ubam=$(one_file "$runs/${prefix}_ubam/out/unmapped_bam" "*.bam")
-    # shellcheck disable=SC2046
-    run_miniwdl "$runs/${prefix}_assembly" "$WDL_DIR/assemble_refbased.wdl" \
-        reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" $(long_assembly_args "$id" "$LONG_SUB_MINCOV")
-    collect_assembly "$runs/${prefix}_assembly" "$dir" "$prefix" pileup
-    build_msa "$dir/${prefix}_gt_ref_msa.fasta" "$dir/$id.fasta" "$dir/$prefix.fasta"
-    echo "called bases: $(n_called_bases "$dir/$prefix.fasta")"
-    cleanup_rundirs "$runs/${prefix}_ubam" "$runs/${prefix}_assembly"
+    assemble_real_sub "$prefix" 3 "$ubam" "$bed" "$runs/${prefix}_assembly" "$dir" pileup "$dir/$il.fasta"
+    cleanup_rundirs "$runs/${prefix}_ubam"
+}
+
+# paired-xgt: for every finished full-depth and subsample unit of a paired specimen, an MSA against the OTHER
+# platform's full-depth consensus: <prefix>_xgt_ref_msa.fasta (ground truth, reference, this assembly)
+paired_xgt_units() {
+    local l il
+    paired_labels | while IFS="$(printf '\t')" read -r l il; do
+        if [ -e "$STATE/ont-full/$l.done" ] && [ -e "$STATE/paired-illumina-full/$il.done" ]; then echo "$l"; fi
+    done
+}
+
+# no done markers: rerun after more units finish; only missing MSAs are built
+stage_paired_xgt() {
+    local l n=0
+    mkdir -p "$LOGS/paired-xgt"
+    while IFS= read -r l; do
+        ( set -euo pipefail; paired_xgt_unit "$l" ) >>"$LOGS/paired-xgt/$l.log" 2>&1 || die "paired-xgt $l failed: $LOGS/paired-xgt/$l.log"
+        n=$((n + 1))
+    done < <(paired_xgt_units)
+    log "paired-xgt: $n specimens with both full-depth consensuses; cross-platform MSAs up to date"
+}
+
+paired_xgt_unit() {
+    local l=$1 il od id d p n=0
+    il=$(ont_field "$l" illumina_label); od=$(ont_dir "$l"); id=$(pil_dir "$il")
+    for p in "$l" $(for d in $ONT_SUB_DEPTHS; do echo "${l}_sub$d"; done); do
+        [ -f "$od/$p.fasta" ] || continue
+        [ -f "$od/${p}_xgt_ref_msa.fasta" ] && continue
+        build_msa "$od/${p}_xgt_ref_msa.fasta" "$id/$il.fasta" "$od/$p.fasta"; n=$((n + 1))
+    done
+    for p in "$il" $(for d in $ONT_SUB_DEPTHS; do echo "${il}_sub$d"; done); do
+        [ -f "$id/$p.fasta" ] || continue
+        [ -f "$id/${p}_xgt_ref_msa.fasta" ] && continue
+        build_msa "$id/${p}_xgt_ref_msa.fasta" "$od/$l.fasta" "$id/$p.fasta"; n=$((n + 1))
+    done
+    echo "cross-platform MSAs written: $n"
 }
 
 # ---------------------------------------------------------------------------
@@ -885,7 +1079,7 @@ stage_real_current() {
 # ---------------------------------------------------------------------------
 # 5) tronko hand-off
 
-TRONKO_DATASETS="real_resub sim_art sim_gs long_read"
+TRONKO_DATASETS="real_resub sim_art sim_gs real_ont real_illumina_paired"
 
 # assemblies that get tronko priors: <prefix><TAB><unit folder>; only the datasets in $1 (default: all)
 placement_candidates() {
@@ -909,12 +1103,21 @@ placement_candidates() {
             if [ -e "$STATE/sim-gs-assemble/$prefix.done" ]; then printf '%s\t%s\n' "$prefix" "$dir"; fi
         done
     fi
-    if [ -n "${LONG_SHEET:-}" ] && [ -f "${LONG_SHEET:-}" ] && in_list long_read "$only"; then
-        long_ids | while IFS= read -r id; do
-            dir="$OUT/long_read/${id}_files"
-            if [ -e "$STATE/long-full/$id.done" ]; then printf '%s\t%s\n' "$id" "$dir"; fi
-            for d in $LONG_SUB_DEPTHS; do
-                if [ -e "$STATE/long-subsample/${id}_sub$d.done" ]; then printf '%s\t%s\n' "${id}_sub$d" "$dir"; fi
+    if [ -n "${ONT_SHEET:-}" ] && [ -f "${ONT_SHEET:-}" ] && in_list real_ont "$only"; then
+        ont_labels | while IFS= read -r run; do
+            dir=$(ont_dir "$run")
+            if [ -e "$STATE/ont-full/$run.done" ]; then printf '%s\t%s\n' "$run" "$dir"; fi
+            for d in $ONT_SUB_DEPTHS; do
+                if [ -e "$STATE/ont-subsample/${run}_sub$d.done" ]; then printf '%s\t%s\n' "${run}_sub$d" "$dir"; fi
+            done
+        done
+    fi
+    if [ -n "${ONT_SHEET:-}" ] && [ -f "${ONT_SHEET:-}" ] && in_list real_illumina_paired "$only"; then
+        paired_labels | while IFS="$(printf '\t')" read -r id run; do
+            dir=$(pil_dir "$run")
+            if [ -e "$STATE/paired-illumina-full/$run.done" ]; then printf '%s\t%s\n' "$run" "$dir"; fi
+            for d in $ONT_SUB_DEPTHS; do
+                if [ -e "$STATE/paired-illumina-subsample/${run}_sub$d.done" ]; then printf '%s\t%s\n' "${run}_sub$d" "$dir"; fi
             done
         done
     fi
@@ -1028,7 +1231,7 @@ call_unit() {
 
 stage_concat() {
     local ds c out files f
-    for ds in real_resub sim_art sim_gs long_read; do
+    for ds in real_resub sim_art sim_gs real_ont real_illumina_paired; do
         [ -d "$OUT/$ds" ] || continue
         for c in $CONDITIONS; do
             out="$OUT/$ds/all_calls_pr_scaling${c}_precise.txt"
@@ -1074,7 +1277,8 @@ stage_preflight() {
         command -v "$t" >/dev/null || { echo "missing tool: $t"; missing=1; }
     done
     command -v "$ART" >/dev/null || echo "missing tool (sim-art-simulate): $ART"
-    command -v "$FASTERQ_DUMP" >/dev/null || echo "missing tool (long-download): $FASTERQ_DUMP"
+    command -v "$FASTERQ_DUMP" >/dev/null || echo "missing tool (ont-download): $FASTERQ_DUMP"
+    if command -v "$ARTIC" >/dev/null; then echo "ont: $("$ARTIC" -v 2>&1 | tail -1)"; else echo "missing tool (ont-full, ont-subsample): $ARTIC"; fi
     # art_illumina without arguments prints its help and exits non-zero: read the help text, then search it
     if command -v "$ART" >/dev/null; then
         art_help=$("$ART" 2>&1 || true)
@@ -1153,10 +1357,18 @@ stage_preflight() {
     n=0
     while IFS= read -r g; do if [ -f "$SIM_ORIG/${g}_files/$g.fasta" ]; then n=$((n + 1)); fi; done < <(sim_genomes)
     echo "sim-art: $total genomes x depths [$SIM_DEPTHS]; genome FASTA present for $n"
-    if [ -n "${LONG_SHEET:-}" ] && [ -f "$LONG_SHEET" ]; then
-        echo "long reads: $(long_ids | wc -l | tr -d ' ') runs in $LONG_SHEET"
+    if [ -n "${ONT_SHEET:-}" ] && [ -f "$ONT_SHEET" ]; then
+        echo "ont: $(ont_labels | wc -l | tr -d ' ') specimens in $ONT_SHEET, $(paired_labels | wc -l | tr -d ' ') with Illumina runs; depths [$ONT_SUB_DEPTHS]"
+        ont_labels | while IFS= read -r l; do
+            for c in artic_scheme clair3_model min_length max_length; do
+                [ -n "$(ont_field "$l" "$c")" ] || echo "ont: $l has no $c"
+            done
+            b=$(ont_field "$l" illumina_primer_bed)
+            if [ -n "$(ont_field "$l" illumina_label)" ] && [ ! -f "$PRIMER_DIR/$b" ]; then echo "ont: $l: Illumina primer BED not found: $PRIMER_DIR/$b"; fi
+            case "$(ont_field "$l" artic_scheme)" in bed:*) [ -f "$PRIMER_DIR/$(ont_field "$l" artic_scheme | cut -c5-)" ] || echo "ont: $l: scheme BED not found";; esac
+        done | sort | uniq -c | sed 's/^ *//'
     else
-        echo "long reads: no sample sheet yet (LONG_SHEET)"
+        echo "ont: no sample sheet yet (ONT_SHEET)"
     fi
     echo "output: $OUT"
 }
@@ -1165,7 +1377,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -1191,12 +1403,18 @@ main() {
                           run_units sim-gs-simulate gs_simulate_unit < <(gs_units) ;;
         sim-gs-assemble)  require SIM_GENOMES SIM_ORIG GS_REPO PRIMER_DIR REF_FASTA REF_MSA WDL_DIR
                           run_units sim-gs-assemble gs_assemble_unit < <(gs_assemble_units) ;;
-        long-download)    require LONG_SHEET
-                          run_units long-download long_download_unit < <(long_ids) ;;
-        long-full)        require LONG_SHEET REF_FASTA REF_MSA WDL_DIR PRIMER_DIR
-                          run_units long-full long_full_unit < <(long_full_units) ;;
-        long-subsample)   require LONG_SHEET REF_FASTA REF_MSA WDL_DIR PRIMER_DIR
-                          run_units long-subsample long_subsample_unit < <(long_subsample_units) ;;
+        ont-download)     require ONT_SHEET
+                          run_units ont-download ont_download_unit < <(ont_labels) ;;
+        ont-full)         require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
+                          run_units ont-full ont_full_unit < <(ont_full_units) ;;
+        ont-subsample)    require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
+                          run_units ont-subsample ont_subsample_unit < <(ont_subsample_units) ;;
+        paired-illumina-full) require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR WDL_DIR
+                          run_units paired-illumina-full pil_full_unit < <(pil_full_units) ;;
+        paired-illumina-subsample) require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR WDL_DIR
+                          run_units paired-illumina-subsample pil_subsample_unit < <(pil_subsample_units) ;;
+        paired-xgt)       require ONT_SHEET REF_FASTA REF_MSA
+                          stage_paired_xgt ;;
         tronko-batch)     stage_tronko_batch "$@" ;;
         tronko-import)    stage_tronko_import "$@" ;;
         call)             [ -x "$ERROR_ESTIMATE" ] || die "build error_estimate first: $0 preflight"
