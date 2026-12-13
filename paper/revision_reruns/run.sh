@@ -9,7 +9,9 @@
 #   real-resub-full           full-depth assembly of the runs in RESUB_SHEET re-run (read-count statistics; GT check)
 #   real-resubsample          redo the subsampling of the runs in RESUB_SHEET (03-18 procedure) + uBAMs
 #   real-resub-assemble       their assemblies at min_coverage 1, 2 (SA only) and 3 (+ pileup, for tronko and calls)
-#   real-current              one folder of links to each real run's current files (all subsample labels + full)
+#   real-current              one folder of links to each real run's current files and priors (all labels + full)
+#   custom-sim-link           sim_custom/: links to the preprint custom-simulation units (1680); units.tsv says what is missing
+#   custom-sim-assemble       the custom-simulation units without an assembly, from their reads (bwa, min_coverage=0)
 #   sim-art-simulate          ART MiSeq reads from the 70 GISAID genomes at SIM_DEPTHS (the real paper labels)
 #   sim-art-assemble          uBAM + assembly (bwa, min_coverage=0) + pileup + indexing MSA
 #   sim-gs-trial [EPI] [D]    one GENOMICON-Seq simulation + assembly, outside the stage state; prints read counts and depth
@@ -24,7 +26,7 @@
 #   paired-xgt                MSAs against the other platform's full-depth consensus (independent ground truth)
 #   tronko-batch [NAME [DS..]] one FASTA of new assemblies to place with tronko (DS: real_resub sim_art sim_gs real_ont real_illumina_paired)
 #   tronko-import DIR         sort print-PP outputs copied back from Bridges-2 into the unit folders
-#   call                      format priors, error_estimate, phylobc call
+#   call [DATASET..]          format priors, error_estimate (positions with a prior only), phylobc call
 #   concat                    one call file per dataset and prior-scaling condition
 #   status                    finished / failed units per stage
 #
@@ -61,7 +63,9 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 
 # Depths used by the preprint figures
 : "${REAL_SUB_DEPTHS:=0.8 1 3 5 10 20}"
-: "${SIM_DEPTHS:=0.8 1 3 5 10 20}"         # new simulations (ART, GENOMICON-Seq) at the real paper labels
+: "${SIM_DEPTHS:=0.8 1 3 5 10 20}"
+: "${CUSTOM_SIM_DEPTHS:=0.2 0.5 0.8 1 2 3 4 5}"            # the preprint's custom simulation
+: "${CUSTOM_SIM_ERRORS:=beta0.001 beta0.004 beta0.007}"         # new simulations (ART, GENOMICON-Seq) at the real paper labels
 : "${ONT_SUB_DEPTHS:=${REAL_SUB_DEPTHS}}"   # ONT and paired-Illumina subsamples: the real paper labels
 
 # Every real subsample label (the coverage figures use all of them; the base calls use REAL_SUB_DEPTHS)
@@ -129,7 +133,7 @@ export MINIWDL__SCHEDULER__TASK_CONCURRENCY=$MINIWDL_TASK_CONCURRENCY
 
 STATE=${OUT:-}/state
 LOGS=${OUT:-}/logs
-ERROR_ESTIMATE=$REPO/src/error_estimate/error_estimate
+ERROR_ESTIMATE=${ERROR_ESTIMATE:-$REPO/src/error_estimate/error_estimate}
 CONDITIONS="MLE 0.001 0.0"
 
 require() {
@@ -1045,6 +1049,19 @@ real_runs() {
     } | sort -u
 }
 
+# link_prior SRC_DIR DEST_DIR PREFIX: the formatted prior (tronko_PP/PREFIX.PP.txt) or, if there is none yet, the
+# raw print-PP file (tronko_PP/raw/PREFIX.PP.txt); prints ok or missing
+link_prior() {
+    local src=$1 dest=$2 prefix=$3
+    if [ -f "$src/tronko_PP/$prefix.PP.txt" ]; then
+        mkdir -p "$dest/tronko_PP"; ln -sfn "$src/tronko_PP/$prefix.PP.txt" "$dest/tronko_PP/$prefix.PP.txt"; echo ok
+    elif [ -f "$src/tronko_PP/raw/$prefix.PP.txt" ]; then
+        mkdir -p "$dest/tronko_PP/raw"; ln -sfn "$src/tronko_PP/raw/$prefix.PP.txt" "$dest/tronko_PP/raw/$prefix.PP.txt"; echo ok
+    else
+        echo missing
+    fi
+}
+
 # link_files SRC_DIR DEST_DIR GLOB [EXCLUDE_GLOB]: links the regular files of SRC_DIR matching GLOB
 # (and not EXCLUDE_GLOB); prints how many
 link_files() {
@@ -1060,43 +1077,133 @@ link_files() {
 }
 
 stage_real_current() {
-    local cur="$OUT/real_current" resub run d src n n_missing=0 n_resub_runs=0
+    local cur="$OUT/real_current" resub run d src n pr n_missing=0 n_resub_runs=0 n_noprior=0
     resub=$(resub_runs | tr '\n' ' ')
     mkdir -p "$cur"
     find "$cur" -type l -delete    # old links only; their targets are untouched
-    printf 'run\tlabel\tsource_dir\tstatus\n' >"$cur/sources.tsv"
+    printf 'run\tlabel\tsource_dir\tstatus\tprior\n' >"$cur/sources.tsv"
     while IFS= read -r run; do
         mkdir -p "$cur/${run}_files"
         n=$(link_files "$REAL_ORIG/${run}_files" "$cur/${run}_files" "$run[._]*" "${run}_sub*")
+        pr=$(link_prior "$REAL_ORIG/${run}_files" "$cur/${run}_files" "$run")
+        [ "$pr" = ok ] || n_noprior=$((n_noprior + 1))
         if [ -f "$cur/${run}_files/${run}_piledup.txt" ]; then
-            printf '%s\tfull\t%s\tok\n' "$run" "$REAL_ORIG/${run}_files" >>"$cur/sources.tsv"
+            printf '%s\tfull\t%s\tok\t%s\n' "$run" "$REAL_ORIG/${run}_files" "$pr" >>"$cur/sources.tsv"
         else
-            printf '%s\tfull\t%s\tmissing\n' "$run" "$REAL_ORIG/${run}_files" >>"$cur/sources.tsv"
+            printf '%s\tfull\t%s\tmissing\t%s\n' "$run" "$REAL_ORIG/${run}_files" "$pr" >>"$cur/sources.tsv"
             n_missing=$((n_missing + 1))
         fi
         src="$REAL_ORIG/${run}_files"
         if in_list "$run" "$resub"; then src="$OUT/real_resub/${run}_files"; n_resub_runs=$((n_resub_runs + 1)); fi
         for d in $REAL_ALL_DEPTHS; do
             link_files "$src" "$cur/${run}_files" "${run}_sub$d[._]*" >/dev/null
+            pr=$(link_prior "$src" "$cur/${run}_files" "${run}_sub$d")
+            if in_list "$d" "$REAL_SUB_DEPTHS" && [ "$pr" != ok ]; then n_noprior=$((n_noprior + 1)); fi
             if [ -f "$src/${run}_sub${d}_piledup.txt" ]; then
-                printf '%s\t%s\t%s\tok\n' "$run" "$d" "$src" >>"$cur/sources.tsv"
+                printf '%s\t%s\t%s\tok\t%s\n' "$run" "$d" "$src" "$pr" >>"$cur/sources.tsv"
             else
-                printf '%s\t%s\t%s\tmissing\n' "$run" "$d" "$src" >>"$cur/sources.tsv"
+                printf '%s\t%s\t%s\tmissing\t%s\n' "$run" "$d" "$src" "$pr" >>"$cur/sources.tsv"
                 n_missing=$((n_missing + 1))
             fi
         done
     done < <(real_runs)
     echo "real_current: $(real_runs | wc -l | tr -d ' ') runs ($n_resub_runs from real_resub), labels [$REAL_ALL_DEPTHS] + full"
     echo "  missing pileups: $n_missing (listed as missing in $cur/sources.tsv)"
+    echo "  units without a prior (full depth and the call labels [$REAL_SUB_DEPTHS]): $n_noprior (column prior in sources.tsv; for runs in RESUB_SHEET, rerun real-current after tronko-import)"
     if [ "$n_missing" -gt 0 ]; then
         awk -F'\t' '$4 == "missing" { print "    " $1 " " $2 "  (" $3 ")" }' "$cur/sources.tsv" | head -20
     fi
 }
 
 # ---------------------------------------------------------------------------
+# 1d) The preprint's custom simulation in one place, with its gaps filled: sim_custom/<EPI>_files/ holds links to
+#     each unit's preprint assembly, pileup, indexing MSA and prior (<prefix> = <EPI>_err_<beta>.simulated_<d>x_cov;
+#     the assembly file is found by name, as in analysis/preprint_completeness). units.tsv: per unit, what exists.
+#     Units without an assembly are re-assembled from their reads (custom-sim-assemble) and placed again, even if a
+#     preprint prior exists (a prior belongs to the assembly that was placed). Nothing is written to SIM_ORIG.
+
+custom_dir() { echo "$OUT/sim_custom/${1}_files"; }
+
+stage_custom_sim_link() {
+    local root="$OUT/sim_custom"
+    mkdir -p "$root"
+    find "$root" -maxdepth 3 -type l -delete    # old links only
+    "$PYTHON" - "$SIM_ORIG" "$root" "$CUSTOM_SIM_ERRORS" "$CUSTOM_SIM_DEPTHS" "$(sim_genomes | tr '\n' ' ')" <<'PY'
+import glob, os, re, sys
+orig, root, errors, depths = sys.argv[1], sys.argv[2], sys.argv[3].split(), sys.argv[4].split()
+genomes = sys.argv[5].split()
+
+def link(src, dst):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.lexists(dst) and os.path.islink(dst):
+        os.remove(dst)
+    if not os.path.exists(dst):
+        os.symlink(src, dst)
+
+def find_assembly(d, g, e, dep):
+    pat = re.compile(re.escape(g) + r".*" + re.escape(e) + r"[._].*(?<![0-9.])" + re.escape(dep) + r"x")
+    c = [p for p in glob.glob(os.path.join(d, "*.fasta"))
+         if not os.path.basename(p).endswith(("_msa.fasta", "_gt_ref.fasta", "_pwise.fasta")) and pat.search(os.path.basename(p))]
+    return c[0] if len(c) == 1 else None
+
+rows, counts = [], {}
+for g in genomes:
+    src, dst = os.path.join(orig, f"{g}_files"), os.path.join(root, f"{g}_files")
+    os.makedirs(dst, exist_ok=True)
+    if os.path.exists(os.path.join(src, f"{g}.fasta")):
+        link(os.path.join(src, f"{g}.fasta"), os.path.join(dst, f"{g}.fasta"))
+    for e in errors:
+        for dep in depths:
+            p = f"{g}_err_{e}.simulated_{dep}x_cov"
+            asm = find_assembly(src, g, e, dep)
+            reads = all(os.path.exists(os.path.join(src, "fastq", f"{p}_read{m}.fq")) for m in (1, 2))
+            if os.path.exists(os.path.join(dst, f"{p}.fasta")) and not os.path.islink(os.path.join(dst, f"{p}.fasta")):
+                status = "reassembled"            # made by custom-sim-assemble; keep it and do not link the old prior
+            elif asm is None:
+                status = "needs_assembly" if reads else "no_assembly_no_reads"
+            else:
+                link(asm, os.path.join(dst, f"{p}.fasta"))
+                for suf in ("_piledup.txt", "_gt_ref_msa.fasta"):
+                    if os.path.exists(os.path.join(src, p + suf)):
+                        link(os.path.join(src, p + suf), os.path.join(dst, p + suf))
+                pp = os.path.join(src, "tronko_PP", f"{p}.PP.txt")
+                if os.path.exists(pp) and os.path.getsize(pp) > 0:
+                    link(pp, os.path.join(dst, "tronko_PP", f"{p}.PP.txt")); status = "has_prior"
+                else:
+                    status = "needs_prior"
+            counts[status] = counts.get(status, 0) + 1
+            rows.append((g, e, dep, p, status))
+with open(os.path.join(root, "units.tsv"), "w") as f:
+    f.write("genome\terror_rate\tdepth\tprefix\tstatus\n")
+    f.writelines("\t".join(r) + "\n" for r in rows)
+print(f"sim_custom: {len(rows)} units: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+PY
+}
+
+custom_assemble_units() {
+    [ -f "$OUT/sim_custom/units.tsv" ] || die "run custom-sim-link first"
+    awk -F'\t' 'NR > 1 && ($5 == "needs_assembly" || $5 == "reassembled") { print $4 }' "$OUT/sim_custom/units.tsv"
+}
+
+custom_assemble_unit() {
+    local prefix=$1 epi dir runs ubam
+    epi=${prefix%%_err_*}; dir=$(custom_dir "$epi"); runs="$OUT/sim_custom/runs"
+    fastq_to_ubam "$runs/${prefix}_ubam" "$prefix" ILLUMINA \
+        "$SIM_ORIG/${epi}_files/fastq/${prefix}_read1.fq" "$SIM_ORIG/${epi}_files/fastq/${prefix}_read2.fq"
+    ubam=$(one_file "$runs/${prefix}_ubam/out/unmapped_bam" "*.bam")
+    # shellcheck disable=SC2086
+    run_miniwdl "$runs/${prefix}_assembly" "$WDL_DIR/assemble_refbased.wdl" \
+        reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" $SIM_ASSEMBLY_ARGS
+    collect_assembly "$runs/${prefix}_assembly" "$dir" "$prefix" pileup
+    build_msa "$dir/${prefix}_gt_ref_msa.fasta" "$SIM_ORIG/${epi}_files/$epi.fasta" "$dir/$prefix.fasta"
+    echo "called bases: $(n_called_bases "$dir/$prefix.fasta")"
+    cleanup_rundirs "$runs/${prefix}_ubam" "$runs/${prefix}_assembly"
+}
+
+# ---------------------------------------------------------------------------
 # 5) tronko hand-off
 
-TRONKO_DATASETS="real_resub sim_art sim_gs real_ont real_illumina_paired"
+TRONKO_DATASETS="real_resub sim_art sim_gs real_ont real_illumina_paired sim_custom"
 
 # assemblies that get tronko priors: <prefix><TAB><unit folder>; only the datasets in $1 (default: all)
 placement_candidates() {
@@ -1118,6 +1225,15 @@ placement_candidates() {
         gs_units | while IFS= read -r prefix; do
             gs_parse "$prefix"
             if [ -e "$STATE/sim-gs-assemble/$prefix.done" ]; then printf '%s\t%s\n' "$prefix" "$dir"; fi
+        done
+    fi
+    if [ -f "$OUT/sim_custom/units.tsv" ] && in_list sim_custom "$only"; then
+        # units with an assembly (preprint or re-assembled) and no prior
+        awk -F'\t' 'NR > 1 { print $1 "\t" $4 }' "$OUT/sim_custom/units.tsv" | while IFS="$(printf '\t')" read -r epi prefix; do
+            dir=$(custom_dir "$epi")
+            [ -s "$dir/$prefix.fasta" ] || continue
+            if [ -e "$dir/tronko_PP/$prefix.PP.txt" ] || [ -e "$dir/tronko_PP/raw/$prefix.PP.txt" ]; then continue; fi
+            printf '%s\t%s\n' "$prefix" "$dir"
         done
     fi
     if [ -n "${ONT_SHEET:-}" ] && [ -f "${ONT_SHEET:-}" ] && in_list real_ont "$only"; then
@@ -1218,22 +1334,61 @@ stage_tronko_import() {
 # ---------------------------------------------------------------------------
 # 6) Calling: format priors, error_estimate, phylobc call
 
+# Datasets whose units get calls: each unit folder is $OUT/<dataset>/<sample>_files, <sample> = the prefix up to
+# "_err_" or "_sub". real_current and sim_custom (links to the preprint inputs, gaps filled) give the revision's
+# re-calls of the preprint data; real_resub is covered by real_current.
+CALL_DATASETS="real_current sim_custom sim_art sim_gs real_ont real_illumina_paired"
+
+unit_dir() {   # unit_dir DATASET PREFIX
+    local sid=${2%%_err_*}; sid=${sid%%_sub*}
+    echo "$OUT/$1/${sid}_files"
+}
+
+# dataset prefixes that could have calls (have a pileup)
+dataset_prefixes() {
+    local ds=$1 d
+    case "$ds" in
+        real_current)
+            real_runs | while IFS= read -r run; do
+                echo "$run"; for d in $REAL_SUB_DEPTHS; do echo "${run}_sub$d"; done
+            done ;;
+        sim_custom) awk -F'\t' 'NR > 1 { print $4 }' "$OUT/sim_custom/units.tsv" 2>/dev/null ;;
+        *) for f in "$OUT/$ds"/*_files/*_piledup.txt; do [ -e "$f" ] && basename "$f" _piledup.txt; done ;;
+    esac
+}
+
+# call units: DATASET__PREFIX for every prefix with a pileup, an indexing MSA and a prior (raw or formatted)
 call_units() {
-    cat "$OUT"/tronko_batches/*.tsv 2>/dev/null | while IFS="$(printf '\t')" read -r prefix dir; do
-        if [ -e "$dir/tronko_PP/raw/$prefix.PP.txt" ]; then echo "$prefix"; fi
+    local only="${*:-$CALL_DATASETS}" ds prefix dir
+    for ds in $only; do
+        in_list "$ds" "$CALL_DATASETS" || die "unknown dataset: $ds (choose from: $CALL_DATASETS)"
+        dataset_prefixes "$ds" | while IFS= read -r prefix; do
+            dir=$(unit_dir "$ds" "$prefix")
+            [ -s "$dir/${prefix}_piledup.txt" ] || continue
+            [ -e "$dir/${prefix}_gt_ref_msa.fasta" ] || [ -e "$dir/${prefix}_pwise_msa.fasta" ] || continue
+            if [ -e "$dir/tronko_PP/raw/$prefix.PP.txt" ] || [ -e "$dir/tronko_PP/$prefix.PP.txt" ]; then echo "${ds}__$prefix"; fi
+        done
     done
 }
 
 call_unit() {
-    local prefix=$1 dir raw pp cpp msa label eps
-    dir=$(manifest_dir "$prefix")
+    local ds=${1%%__*} prefix=${1#*__} dir raw pp cpp msa label eps pile_ee
+    dir=$(unit_dir "$ds" "$prefix")
     raw="$dir/tronko_PP/raw/$prefix.PP.txt"
     pp="$dir/tronko_PP/$prefix.PP.txt"
     cpp="$dir/tronko_PP/corrected.$prefix.PP.txt"
-    phylobc format-priors --raw "$raw" --out "$pp"
+    # raw print-PP output is formatted here; a formatted preprint prior (linked) is used as it is
+    if [ -e "$raw" ] && [ ! -e "$pp" ]; then phylobc format-priors --raw "$raw" --out "$pp"; fi
+    [ -e "$pp" ] || die "no prior for $prefix"
+    # error_estimate stops at pileup positions without a prior (the poly-A tail beyond TRONKO_PP_ROWS, reached by
+    # full-depth pileups); the calls skip those positions too
+    pile_ee="$dir/tronko_PP/$prefix.pileup_for_error_estimate.tmp.$$"
+    awk -F'\t' -v n="$TRONKO_PP_ROWS" '$2 + 0 <= n' "$dir/${prefix}_piledup.txt" >"$pile_ee"
     rm -f "$cpp.tmp"
-    "$ERROR_ESTIMATE" "$pp" "$dir/${prefix}_piledup.txt" --output "$cpp.tmp" >"$dir/tronko_PP/$prefix.error_estimate.log"
+    "$ERROR_ESTIMATE" "$pp" "$pile_ee" --output "$cpp.tmp" >"$dir/tronko_PP/$prefix.error_estimate.log" || true
+    rm -f "$pile_ee"
     [ -s "$cpp.tmp" ] || die "error_estimate wrote no corrected priors (see $dir/tronko_PP/$prefix.error_estimate.log)"
+    if [ -L "$cpp" ]; then rm -f "$cpp"; fi
     mv "$cpp.tmp" "$cpp"
     eps=$(sed -n 's/^Optimal epsilon (e): //p' "$dir/tronko_PP/$prefix.error_estimate.log")
     echo "epsilon: $eps"
@@ -1242,14 +1397,18 @@ call_unit() {
     else
         msa="$dir/${prefix}_pwise_msa.fasta"; label=${prefix}_full
     fi
+    mkdir -p "$dir/calls"
     phylobc call --pileup "$dir/${prefix}_piledup.txt" --msa "$msa" --priors "$pp" --corrected-priors "$cpp" \
         --label "$label" --out-prefix "$dir/calls/${prefix}_prob_calls"
 }
 
 stage_concat() {
     local ds c out files f
-    for ds in real_resub sim_art sim_gs real_ont real_illumina_paired; do
+    for ds in $CALL_DATASETS; do
         [ -d "$OUT/$ds" ] || continue
+        printf 'Calls made for the 2026 revision with phylobc at commit %s (%s), %s.\nInputs: %s/<sample>_files (links to the preprint inputs where they exist).\n' \
+            "$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?')" "$(git -C "$REPO" log -1 --format=%cd --date=short 2>/dev/null || echo '?')" \
+            "$(date '+%F')" "$OUT/$ds" >"$OUT/$ds/CALLS_PROVENANCE.txt"
         for c in $CONDITIONS; do
             out="$OUT/$ds/all_calls_pr_scaling${c}_precise.txt"
             files=$(ls "$OUT/$ds"/*_files/calls/*_prob_calls_pr_scaling${c}_precise.txt 2>/dev/null || true)
@@ -1396,7 +1555,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -1439,7 +1598,11 @@ main() {
         tronko-batch)     stage_tronko_batch "$@" ;;
         tronko-import)    stage_tronko_import "$@" ;;
         call)             [ -x "$ERROR_ESTIMATE" ] || die "build error_estimate first: $0 preflight"
-                          run_units call call_unit < <(call_units) ;;
+                          run_units call call_unit < <(call_units "$@") ;;
+        custom-sim-link)  require SIM_GENOMES SIM_ORIG
+                          stage_custom_sim_link ;;
+        custom-sim-assemble) require SIM_GENOMES SIM_ORIG REF_FASTA REF_MSA WDL_DIR
+                          run_units custom-sim-assemble custom_assemble_unit < <(custom_assemble_units) ;;
         concat)           stage_concat ;;
         status)           stage_status ;;
         *)                die "unknown stage: $stage (run $0 without arguments for the list)" ;;
