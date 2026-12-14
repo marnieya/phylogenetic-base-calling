@@ -1049,7 +1049,8 @@ PY
 }
 
 # paired-xgt: for every finished full-depth and subsample unit of a paired specimen, an MSA against the OTHER
-# platform's full-depth consensus: <prefix>_xgt_ref_msa.fasta (ground truth, reference, this assembly)
+# platform's full-depth consensus: <prefix>_xgt_ref_msa.fasta (ground truth, reference, this assembly).
+# No done markers: rerun after more units finish; only missing MSAs are built, JOBS at a time.
 paired_xgt_units() {
     local l il
     paired_labels | while IFS="$(printf '\t')" read -r l il; do
@@ -1057,31 +1058,45 @@ paired_xgt_units() {
     done
 }
 
-# no done markers: rerun after more units finish; only missing MSAs are built
-stage_paired_xgt() {
-    local l n=0
-    mkdir -p "$LOGS/paired-xgt"
-    while IFS= read -r l; do
-        ( set -euo pipefail; paired_xgt_unit "$l" ) >>"$LOGS/paired-xgt/$l.log" 2>&1 || die "paired-xgt $l failed: $LOGS/paired-xgt/$l.log"
-        n=$((n + 1))
-    done < <(paired_xgt_units)
-    log "paired-xgt: $n specimens with both full-depth consensuses; cross-platform MSAs up to date"
+# one line per missing cross-platform MSA: OUT_MSA <TAB> GROUND_TRUTH <TAB> ASSEMBLY
+xgt_jobs() {
+    local l il od id d p
+    paired_xgt_units | while IFS= read -r l; do
+        il=$(ont_field "$l" illumina_label); od=$(ont_dir "$l"); id=$(pil_dir "$il")
+        for p in "$l" $(for d in $ONT_SUB_DEPTHS; do echo "${l}_sub$d"; done); do
+            if [ -s "$od/$p.fasta" ] && [ ! -e "$od/${p}_xgt_ref_msa.fasta" ]; then
+                printf '%s\t%s\t%s\n' "$od/${p}_xgt_ref_msa.fasta" "$id/$il.fasta" "$od/$p.fasta"
+            fi
+        done
+        for p in "$il" $(for d in $ONT_SUB_DEPTHS; do echo "${il}_sub$d"; done); do
+            if [ -s "$id/$p.fasta" ] && [ ! -e "$id/${p}_xgt_ref_msa.fasta" ]; then
+                printf '%s\t%s\t%s\n' "$id/${p}_xgt_ref_msa.fasta" "$od/$l.fasta" "$id/$p.fasta"
+            fi
+        done
+    done
 }
 
-paired_xgt_unit() {
-    local l=$1 il od id d p n=0
-    il=$(ont_field "$l" illumina_label); od=$(ont_dir "$l"); id=$(pil_dir "$il")
-    for p in "$l" $(for d in $ONT_SUB_DEPTHS; do echo "${l}_sub$d"; done); do
-        [ -f "$od/$p.fasta" ] || continue
-        [ -f "$od/${p}_xgt_ref_msa.fasta" ] && continue
-        build_msa "$od/${p}_xgt_ref_msa.fasta" "$id/$il.fasta" "$od/$p.fasta"; n=$((n + 1))
-    done
-    for p in "$il" $(for d in $ONT_SUB_DEPTHS; do echo "${il}_sub$d"; done); do
-        [ -f "$id/$p.fasta" ] || continue
-        [ -f "$id/${p}_xgt_ref_msa.fasta" ] && continue
-        build_msa "$id/${p}_xgt_ref_msa.fasta" "$od/$l.fasta" "$id/$p.fasta"; n=$((n + 1))
-    done
-    echo "cross-platform MSAs written: $n"
+stage_paired_xgt() {
+    local job_list out gt asm n=0 n_fail=0 unit_log
+    mkdir -p "$LOGS/paired-xgt"
+    job_list=$(mktemp "$OUT/.xgt_jobs.XXXXXX")
+    xgt_jobs >"$job_list"
+    log "paired-xgt: $(wc -l <"$job_list" | tr -d ' ') cross-platform MSAs to build ($(paired_xgt_units | wc -l | tr -d ' ') specimens with both full-depth consensuses), $JOBS at a time, mafft --thread $MAFFT_THREADS"
+    while IFS="$(printf '\t')" read -r out gt asm; do
+        throttle
+        unit_log="$LOGS/paired-xgt/$(basename "$out" _xgt_ref_msa.fasta).log"
+        ( set -euo pipefail; build_msa "$out" "$gt" "$asm" ) >"$unit_log" 2>&1 </dev/null &
+        n=$((n + 1))
+    done <"$job_list"
+    wait
+    while IFS="$(printf '\t')" read -r out gt asm; do
+        if [ ! -s "$out" ]; then
+            n_fail=$((n_fail + 1)); log "FAILED paired-xgt $(basename "$out"): $LOGS/paired-xgt/$(basename "$out" _xgt_ref_msa.fasta).log"
+        fi
+    done <"$job_list"
+    rm -f "$job_list"
+    log "paired-xgt: built $((n - n_fail)), failed $n_fail"
+    [ "$n_fail" -eq 0 ]
 }
 
 # ---------------------------------------------------------------------------
