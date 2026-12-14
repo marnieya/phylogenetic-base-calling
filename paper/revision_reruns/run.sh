@@ -23,6 +23,7 @@
 #   ont-subsample             ONT subsamples at ONT_SUB_DEPTHS: ARTIC pipeline, min depth 3 + pileup + MSA
 #   paired-illumina-full      Illumina full depth of paired specimens (assemble_refbased, min_coverage 20) + pileup
 #   paired-illumina-subsample their subsamples (03-18 read counts), min_coverage 3 + pileup + MSA
+#   paired-gt-check           per specimen, both full-depth consensuses: pass if <= 16 internal Ns and >= 95% called
 #   paired-xgt                MSAs against the other platform's full-depth consensus (independent ground truth)
 #   tronko-batch [NAME [DS..]] one FASTA of new assemblies to place with tronko (DS: real_resub sim_art sim_gs real_ont real_illumina_paired)
 #   tronko-import DIR         sort print-PP outputs copied back from Bridges-2 into the unit folders
@@ -126,6 +127,9 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${ARTIC_EXTRA_ARGS:=}"
 : "${ONT_FULL_MINDEPTH:=20}"            # coverage mask of the full-depth (ground-truth) consensus, as min_coverage 20
 : "${ONT_SUB_MINDEPTH:=3}"              # subsamples, as min_coverage 3 for the real Illumina subsamples
+: "${GT_MAX_INTERNAL_N:=16}"            # paired-gt-check: most Ns allowed between the first and last called base of a
+                                        # full-depth consensus (the preprint's Illumina ground truths had at most 16)
+: "${GT_MIN_CALLED:=0.95}"              # ... and least share of the genome called (preprint ground truths: median 0.994)
 : "${SUBSAMPLE_SEED:=1000}"             # seqtk sample seed, as in the preprint
 
 export OMP_NUM_THREADS=1
@@ -1000,6 +1004,50 @@ pil_subsample_unit() {
     cleanup_rundirs "$runs/${prefix}_ubam"
 }
 
+# paired-gt-check: per specimen of ONT_SHEET, the full-depth consensus of both platforms: internal Ns (between the
+# first and last called base; ARTIC pads the genome ends with N) and share of the genome called; pass if both have
+# at most GT_MAX_INTERNAL_N internal Ns and at least GT_MIN_CALLED of the genome called (an empty or partial
+# consensus has no internal Ns). Writes <ONT_SHEET name>.gt_check.tsv in OUT.
+stage_paired_gt_check() {
+    local out list
+    out="$OUT/$(basename "$ONT_SHEET" .csv).gt_check.tsv"
+    list=$(mktemp "$OUT/.gt_check.XXXXXX")
+    paired_labels | while IFS="$(printf '\t')" read -r l il; do
+        printf '%s\t%s\t%s\t%s\t%s\n' "$l" "$il" "$(ont_field "$l" dataset)" "$(ont_dir "$l")/$l.fasta" "$(pil_dir "$il")/$il.fasta"
+    done >"$list"
+    "$PYTHON" - "$GT_MAX_INTERNAL_N" "$out" "$list" "$GT_MIN_CALLED" <<'PY'
+import os, sys
+from collections import Counter
+maxn, out, listing, minc = int(sys.argv[1]), sys.argv[2], sys.argv[3], float(sys.argv[4])
+
+def stats(path):
+    if not os.path.exists(path):
+        return None
+    s = "".join(l.strip() for l in open(path) if not l.startswith(">")).upper()
+    return s.strip("N").count("N"), sum(s.count(c) for c in "ACGT") / 29903
+
+rows, n_pass, n_pending = [], 0, 0
+for line in open(listing):
+    l, il, ds, of, iff = line.rstrip("\n").split("\t")
+    o, i = stats(of), stats(iff)
+    if o is None or i is None:
+        status = "pending"; n_pending += 1
+    else:
+        status = "pass" if o[0] <= maxn and i[0] <= maxn and o[1] >= minc and i[1] >= minc else "fail"
+        n_pass += status == "pass"
+    cell = lambda x, k: "" if x is None else (str(x[0]) if k == 0 else f"{x[1]:.4f}")
+    rows.append([l, il, ds, cell(o, 0), cell(o, 1), cell(i, 0), cell(i, 1), status])
+with open(out, "w") as fh:
+    fh.write("label\tillumina_label\tdataset\tont_internal_N\tont_called\tillumina_internal_N\tillumina_called\tstatus\n")
+    fh.writelines("\t".join(r) + "\n" for r in rows)
+c = Counter((r[2], r[7]) for r in rows)
+print(f"paired-gt-check (internal N <= {maxn} and >= {minc:.0%} called, both platforms): {n_pass} pass, {len(rows) - n_pass - n_pending} fail, "
+      f"{n_pending} pending (a full-depth consensus missing); " + ", ".join(f"{d} {st} {n}" for (d, st), n in sorted(c.items())))
+print(f"  {out}")
+PY
+    rm -f "$list"
+}
+
 # paired-xgt: for every finished full-depth and subsample unit of a paired specimen, an MSA against the OTHER
 # platform's full-depth consensus: <prefix>_xgt_ref_msa.fasta (ground truth, reference, this assembly)
 paired_xgt_units() {
@@ -1555,7 +1603,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -1593,6 +1641,8 @@ main() {
                           run_units paired-illumina-full pil_full_unit < <(pil_full_units) ;;
         paired-illumina-subsample) require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR WDL_DIR
                           run_units paired-illumina-subsample pil_subsample_unit < <(pil_subsample_units) ;;
+        paired-gt-check)  require ONT_SHEET
+                          stage_paired_gt_check ;;
         paired-xgt)       require ONT_SHEET REF_FASTA REF_MSA
                           stage_paired_xgt ;;
         tronko-batch)     stage_tronko_batch "$@" ;;
