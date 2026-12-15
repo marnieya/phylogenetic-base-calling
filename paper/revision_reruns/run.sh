@@ -1360,14 +1360,28 @@ stage_tronko_batch() {
 # prior files have 29891 lines; another count means another database or reference, and positions would not line up.
 : "${TRONKO_PP_ROWS:=29891}"
 
-# pp_file_problem FILE: empty if FILE is a raw print-PP file of TRONKO_PP_ROWS lines, else what is wrong
+# pp_file_problem FILE: empty if FILE is a raw print-PP file of TRONKO_PP_ROWS lines of four probabilities
+# (numbers in [0, 1]), else what is wrong. A tronko build can write "-1 -1 -1 -1" at sites where every leaf under
+# the placement node has a gap or N (tronko team, 2026-12-15); the preprint's priors never had such rows, and the
+# caller and error_estimate would read them as probabilities, so these files are refused.
 pp_file_problem() {
     awk -F'\t' -v want="$TRONKO_PP_ROWS" '
-        NF != 4 { bad++; if (!first) first = NR }
-        NF == 4 { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9.eE+-]+$/) { bad++; if (!first) first = NR; break } }
+        NF != 4 { bad++; if (!first) first = NR; next }
+        {
+            ok = 1
+            for (i = 1; i <= 4; i++) if ($i !~ /^[0-9.eE+-]+$/) ok = 0
+            if (!ok) { bad++; if (!first) first = NR; next }
+            neg = 0; big = 0
+            for (i = 1; i <= 4; i++) { if ($i + 0 < 0) neg = 1; if ($i + 0 > 1) big = 1 }
+            if (neg) { n_neg++; if (!first_neg) first_neg = NR; if ($1 == -1 && $2 == -1 && $3 == -1 && $4 == -1) n_m1++ }
+            if (big) { n_big++; if (!first_big) first_big = NR }
+        }
         END {
-            if (NR != want) printf "%d lines, expected %d", NR, want
-            else if (bad) printf "%d lines that are not 4 tab-separated numbers (first: line %d)", bad, first
+            if (NR != want) { printf "%d lines, expected %d", NR, want; exit }
+            sep = ""
+            if (bad) { printf "%s%d lines that are not 4 tab-separated numbers (first: line %d)", sep, bad, first; sep = "; " }
+            if (n_neg) { printf "%s%d lines with negative values (%d of them -1 -1 -1 -1; first: line %d)", sep, n_neg, n_m1, first_neg; sep = "; " }
+            if (n_big) { printf "%s%d lines with values above 1 (first: line %d)", sep, n_big, first_big }
         }' "$1"
 }
 
@@ -1391,7 +1405,7 @@ stage_tronko_import() {
         n_new=$((n_new + 1))
     done
     log "imported $n_new; already there $n_same; not in a batch $n_unknown; conflicting $n_conflict; wrong format or length $n_bad"
-    [ "$n_bad" -eq 0 ] || log "files of another length come from another database or reference: check before importing them"
+    [ "$n_bad" -eq 0 ] || log "not imported: another length means another database or reference; negative values (-1 rows) mean a tronko build that marks sites with no data under the placement node: ask for files without them"
 }
 
 # ---------------------------------------------------------------------------
