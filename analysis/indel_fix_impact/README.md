@@ -86,3 +86,36 @@ JOBS=16 analysis/indel_fix_impact/run_ponderosa.sh recall compare summarize
 ```
 
 When steps run on different days, set `OUT` explicitly, because the default includes the date.
+
+## Preprint calls vs the 2026 revision's re-calls (`compare_revision.py`)
+
+The revision re-called every preprint unit with the refactored `phylobc` (branch `repo-layout`,
+`paper/revision_reruns/run.sh call real_current sim_custom`, then `concat`). Besides the indel fix measured
+above, that re-call restricts `error_estimate` to positions with a prior (the 16 real full-depth and 14
+simulated units without corrected priors in the preprint now have calls) and includes custom-simulation units
+re-assembled or placed for the revision. `compare_revision.py` compares the two sets of concatenated call files
+row by row; `summarize_metrics.py` recomputes the paper's summary CSVs from each, with the preprint's figure code.
+
+```bash
+OLD_REAL=<preprint>/sra_raw_read_results_bed_dupest      # all_calls_pr_scaling<c>_precise.txt (only read)
+OLD_SIM=<preprint>/gisaid_sim_read_results
+NEW=<reruns>                                             # run.sh OUT
+META=<dir with position_masks_metadata.csv, position_regions_metadata.csv>
+R=<output dir>
+python3 compare_revision.py --old-real $OLD_REAL --new-real $NEW/real_current \
+    --old-sim $OLD_SIM --new-sim $NEW/sim_custom --out $R
+python3 summarize_metrics.py run --real-dir $OLD_REAL --sim-dir $OLD_SIM --suffix "" --metadata-dir $META --out $R/summaries/preprint
+python3 summarize_metrics.py run --real-dir $R/same_labels/real --sim-dir $R/same_labels/sim --suffix "" --metadata-dir $META --out $R/summaries/revision_same_units
+python3 summarize_metrics.py run --real-dir $NEW/real_current --sim-dir $NEW/sim_custom --suffix "" --metadata-dir $META --out $R/summaries/revision_all
+python3 summarize_metrics.py diff $R/summaries/preprint $R/summaries/revision_same_units
+python3 summarize_metrics.py diff $R/summaries/preprint $R/summaries/revision_all
+```
+
+- `$R/summary.md`, `summary_by_depth.tsv`: rows in both versions, identical rows, rows whose read count, GT, SA
+  or PP call changed, calls that went correct -> wrong / wrong -> correct, rows in one version only;
+  `labels.tsv`: which units each version has; `call_changes.tsv`: every changed call.
+- `revision_same_units` vs `preprint`: the change for the same units. `revision_all` vs `preprint`: the numbers
+  the revised paper will report (more units). Each `diff` writes `diff_vs_original.tsv` in the second folder.
+- Units still waiting for priors (SRR27944758's redone subsamples, re-placed custom-simulation units) show as
+  preprint-only until they are called; rerun after their tronko batches are imported.
+- Memory: each condition's preprint file is held in memory (the simulated one has tens of millions of rows).
