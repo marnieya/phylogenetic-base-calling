@@ -31,6 +31,7 @@
 #   tronko-import DIR         sort print-PP outputs copied back from Bridges-2 into the unit folders
 #   call [DATASET..]          format priors, error_estimate (positions with a prior only), phylobc call
 #   concat                    one call file per dataset and prior-scaling condition
+#   manifest                  per dataset, depth and setting: assemblies expected, with called bases, empty, placed
 #   status                    finished / failed units per stage
 #
 # The original results are only read. Everything is written under $OUT.
@@ -1634,6 +1635,144 @@ stage_concat() {
     done
 }
 
+# ---------------------------------------------------------------------------
+# 7) Manifest of the revision's assemblies (supplementary table): per dataset, depth and assembly setting, how many
+#    units were expected, assembled, assembled with no called base, and placed with tronko.
+
+# one line per expected unit: dataset, group, depth, setting, sample, prefix, FASTA, prior folder (empty: not placed)
+manifest_units() {
+    local run d mc epi prefix depth dir grp l il t
+    t=$(printf '\t')
+    if [ -n "${REAL_SUB_SHEET:-}" ] && [ -f "$REAL_SUB_SHEET" ]; then
+        real_runs | while IFS= read -r run; do
+            printf 'real\t-\tfull\t%s\t%s\t%s\t%s\t%s\n' "$REAL_FULL_MINCOV" "$run" "$run" \
+                "$OUT/real_current/${run}_files/$run.fasta" "$OUT/real_current/${run}_files"
+            for d in $REAL_SUB_DEPTHS; do
+                printf 'real\t-\t%s\t3\t%s\t%s\t%s\t%s\n' "$d" "$run" "${run}_sub$d" \
+                    "$OUT/real_current/${run}_files/${run}_sub$d.fasta" "$OUT/real_current/${run}_files"
+                for mc in 0 1 2; do
+                    printf 'real\t-\t%s\t%s\t%s\t%s\t%s\t\n' "$d" "$mc" "$run" "${run}_sub$d" \
+                        "$OUT/real_mincov/mincov$mc/${run}_files/${run}_sub$d.fasta"
+                done
+            done
+        done
+    fi
+    if [ -f "$OUT/sim_custom/units.tsv" ]; then
+        awk -F'\t' 'NR > 1 { print $1 "\t" $4 }' "$OUT/sim_custom/units.tsv" | while IFS="$t" read -r epi prefix; do
+            grp=${prefix#*_err_}; grp=${grp%%.simulated_*}
+            depth=${prefix##*.simulated_}; depth=${depth%x_cov}
+            dir=$(custom_dir "$epi")
+            printf 'sim_custom\t%s\t%s\t0\t%s\t%s\t%s\t%s\n' "$grp" "$depth" "$epi" "$prefix" "$dir/$prefix.fasta" "$dir"
+            for mc in $SIM_MINCOVS; do
+                printf 'sim_custom\t%s\t%s\t%s\t%s\t%s\t%s\t\n' "$grp" "$depth" "$mc" "$epi" "$prefix" \
+                    "$OUT/sim_mincov/sim_custom/mincov$mc/${epi}_files/$prefix.fasta"
+            done
+        done
+    fi
+    if [ -n "${SIM_GENOMES:-}" ] && [ -f "$SIM_GENOMES" ]; then
+        { sim_units | sed 's/^/sim_art\t/'; gs_units | sed 's/^/sim_gs\t/'; } | while IFS="$t" read -r ds prefix; do
+            if [ "$ds" = sim_art ]; then sim_parse "$prefix"; else gs_parse "$prefix"; fi
+            printf '%s\t-\t%s\t0\t%s\t%s\t%s\t%s\n' "$ds" "$depth" "$epi" "$prefix" "$dir/$prefix.fasta" "$dir"
+            for mc in $SIM_MINCOVS; do
+                printf '%s\t-\t%s\t%s\t%s\t%s\t%s\t\n' "$ds" "$depth" "$mc" "$epi" "$prefix" \
+                    "$OUT/sim_mincov/$ds/mincov$mc/${epi}_files/$prefix.fasta"
+            done
+        done
+    fi
+    if [ -n "${ONT_SHEET:-}" ] && [ -f "$ONT_SHEET" ]; then
+        ont_labels | while IFS= read -r l; do
+            dir=$(ont_dir "$l")
+            printf 'ont\t-\tfull\t%s\t%s\t%s\t%s\t%s\n' "$ONT_FULL_MINDEPTH" "$l" "$l" "$dir/$l.fasta" "$dir"
+            for d in $ONT_SUB_DEPTHS; do
+                printf 'ont\t-\t%s\t%s\t%s\t%s\t%s\t%s\n' "$d" "$ONT_SUB_MINDEPTH" "$l" "${l}_sub$d" "$dir/${l}_sub$d.fasta" "$dir"
+            done
+        done
+        paired_labels | while IFS="$t" read -r l il; do
+            dir=$(pil_dir "$il")
+            printf 'illumina_paired\t-\tfull\t%s\t%s\t%s\t%s\t%s\n' "$REAL_FULL_MINCOV" "$il" "$il" "$dir/$il.fasta" "$dir"
+            for d in $ONT_SUB_DEPTHS; do
+                printf 'illumina_paired\t-\t%s\t3\t%s\t%s\t%s\t%s\n' "$d" "$il" "${il}_sub$d" "$dir/${il}_sub$d.fasta" "$dir"
+            done
+        done
+    fi
+}
+
+stage_manifest() {
+    local tmp="$OUT/revision_manifest_units.in.tmp.$$"
+    manifest_units >"$tmp"
+    "$PYTHON" - "$OUT" "$tmp" <<'PY'
+import glob, os, re, sys
+from collections import defaultdict
+out_root = sys.argv[1]
+sent = set()
+for f in glob.glob(f"{out_root}/tronko_batches/*.tsv"):
+    sent.update(l.split("\t")[0] for l in open(f) if l.strip())
+def called(path):
+    n = 0
+    with open(path) as fh:
+        for l in fh:
+            if not l.startswith(">"):
+                n += len(re.findall(r"[ACGTacgt]", l))
+    return n
+units, agg = [], defaultdict(lambda: defaultdict(int))
+for line in open(sys.argv[2]):
+    ds, grp, depth, setting, sample, prefix, fasta, pdir = line.rstrip("\n").split("\t")
+    if os.path.isfile(fasta):
+        n = called(fasta); status = "ok" if n else "no_called_bases"
+    else:
+        n = ""; status = "missing"
+    placed = bool(pdir) and any(os.path.exists(f"{pdir}/tronko_PP/{s}{prefix}.PP.txt") for s in ("", "raw/"))
+    in_batch = bool(pdir) and not placed and prefix in sent
+    units.append([ds, grp, depth, setting, sample, prefix, status, str(n), "yes" if placed else ("sent" if in_batch else "no")])
+    a = agg[(ds, grp, depth, setting)]
+    a["expected"] += 1; a[status] += 1; a["placed"] += placed; a["sent"] += in_batch
+with open(f"{out_root}/revision_manifest_units.tsv", "w") as fh:
+    fh.write("dataset\tgroup\tdepth\tsetting\tsample\tprefix\tstatus\tcalled_bases\ttronko_prior\n")
+    fh.writelines("\t".join(u) + "\n" for u in units)
+def dkey(d):
+    return (1, 0.0) if d == "full" else (0, float(d))
+cols = ["expected", "ok", "no_called_bases", "missing", "placed", "sent"]
+with open(f"{out_root}/revision_manifest.tsv", "w") as fh:
+    fh.write("dataset\tgroup\tdepth\tsetting\t" + "\t".join(cols) + "\n")
+    for k in sorted(agg, key=lambda k: (k[0], k[1], dkey(k[2]), int(k[3]))):
+        fh.write("\t".join(k) + "\t" + "\t".join(str(agg[k][c]) for c in cols) + "\n")
+# summary: one row per dataset/group and depth class (subsamples, full depth), one column per setting;
+# cell = depths x samples = expected (assembled with called bases); ** = some placed with tronko
+rows = defaultdict(lambda: defaultdict(lambda: {"depths": set(), "samples": set(), "n": 0, "ok": 0, "empty": 0, "missing": 0, "placed": 0, "sent": 0}))
+for ds, grp, depth, setting, sample, prefix, status, n, pr in units:
+    r = rows[(ds, grp, "full depth" if depth == "full" else "subsamples")][int(setting)]
+    r["depths"].add(depth); r["samples"].add(sample); r["n"] += 1
+    r["ok"] += status == "ok"; r["empty"] += status == "no_called_bases"; r["missing"] += status == "missing"
+    r["placed"] += pr == "yes"; r["sent"] += pr == "sent"
+settings = sorted({s for v in rows.values() for s in v})
+lines = ["| dataset | depths | " + " | ".join(f"setting {s}" for s in settings) + " |",
+         "|---|---|" + "---|" * len(settings)]
+for (ds, grp, cls) in sorted(rows):
+    cells = []
+    for s in settings:
+        r = rows[(ds, grp, cls)].get(s)
+        if not r:
+            cells.append(""); continue
+        nd, ns = len(r["depths"]), len(r["samples"])
+        c = f"{ns} = {r['n']}" if cls == "full depth" else f"{nd} x {ns} = {r['n']}"
+        notes = [f"{r[k]} {lab}" for k, lab in (("ok", "with called bases"), ("empty", "no called base"), ("missing", "missing"),
+                                                ("placed", "with prior"), ("sent", "sent to tronko")) if r[k]]
+        c += " (" + "; ".join(notes) + ")"
+        cells.append(f"**{c}**" if r["placed"] or r["sent"] else c)
+    lines.append(f"| {ds}{'' if grp == '-' else ' ' + grp} | {cls} | " + " | ".join(cells) + " |")
+lines += ["", "Setting: min_coverage of viral-ngs assemble_refbased (ont: ARTIC minimum depth). Cell: depths x samples ="
+          " assemblies expected (outcome). Bold: some of these assemblies have tronko priors or were sent for placement.",
+          "No called base: no site reached the setting's depth, so the consensus has no A/C/G/T (counted as call rate 0)."]
+md = f"{out_root}/revision_manifest.md"
+open(md, "w").write("\n".join(lines) + "\n")
+print("\n".join(lines))
+n_empty = sum(1 for u in units if u[6] == "no_called_bases")
+print(f"\n{len(units)} expected assemblies; {n_empty} with no called base; per unit: {out_root}/revision_manifest_units.tsv;"
+      f" per depth: {out_root}/revision_manifest.tsv; this table: {md}")
+PY
+    rm -f "$tmp"
+}
+
 stage_status() {
     local s d n_done n_failed f running
     [ -d "$STATE" ] || { log "nothing run yet ($STATE)"; return 0; }
@@ -1766,7 +1905,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -1815,6 +1954,7 @@ main() {
         sim-mincov)       require SIM_GENOMES SIM_ORIG REF_FASTA REF_MSA WDL_DIR PRIMER_DIR
                           run_units sim-mincov sim_mincov_unit < <(sim_mincov_units "$@") ;;
         mincov-check)     stage_mincov_check ;;
+        manifest)         stage_manifest ;;
         custom-sim-link)  require SIM_GENOMES SIM_ORIG
                           stage_custom_sim_link ;;
         custom-sim-assemble) require SIM_GENOMES SIM_ORIG REF_FASTA REF_MSA WDL_DIR
