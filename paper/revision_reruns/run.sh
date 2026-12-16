@@ -720,7 +720,7 @@ gs_assemble_units() {
 # sim-gs-trial [EPI] [DEPTH]: one unit under sim_gs_trial/<time>/, not recorded in the stage state
 stage_gs_trial() {
     local epi=${1:-} d=${2:-1} root prefix pile
-    [ -n "$epi" ] || epi=$(sim_genomes | head -1)
+    [ -n "$epi" ] || epi=$(sim_genomes | sed -n 1p)
     root="$OUT/sim_gs_trial/$(date +%Y%m%d_%H%M%S)"
     prefix=$(gs_prefix "$epi" "$d")
     mkdir -p "$root"
@@ -1178,7 +1178,7 @@ stage_real_current() {
     echo "  missing pileups: $n_missing (listed as missing in $cur/sources.tsv)"
     echo "  units without a prior (full depth and the call labels [$REAL_SUB_DEPTHS]): $n_noprior (column prior in sources.tsv; for runs in RESUB_SHEET, rerun real-current after tronko-import)"
     if [ "$n_missing" -gt 0 ]; then
-        awk -F'\t' '$4 == "missing" { print "    " $1 " " $2 "  (" $3 ")" }' "$cur/sources.tsv" | head -20
+        awk -F'\t' '$4 == "missing" { print "    " $1 " " $2 "  (" $3 ")" }' "$cur/sources.tsv" | sed -n '1,20p'
     fi
 }
 
@@ -1456,7 +1456,9 @@ placement_candidates() {
 
 # folder of a placed prefix, from the batch manifests
 manifest_dir() {
-    cat "$OUT"/tronko_batches/*.tsv 2>/dev/null | awk -F'\t' -v p="$1" '$1 == p { print $2; exit }'
+    # awk reads the files itself: "cat | awk '... exit'" kills cat with SIGPIPE once the manifests pass the pipe
+    # buffer, and under pipefail + set -e that ends the stage without a message
+    awk -F'\t' -v p="$1" '$1 == p { print $2; exit }' "$OUT"/tronko_batches/*.tsv 2>/dev/null || true
 }
 
 # tronko-batch [NAME [DATASET...]]: DATASETs from $TRONKO_DATASETS (default: all of them)
@@ -1788,7 +1790,7 @@ stage_status() {
         fi
         printf '%-20s done %6s   failed %6s%s\n' "$s" "$n_done" "$n_failed" "$running"
         if [ "$n_failed" -gt 0 ]; then
-            for f in "$d"*.failed; do printf '    %s  (%s)\n' "$(basename "$f" .failed)" "$LOGS/$s/$(basename "$f" .failed).log"; done | head -20
+            for f in "$d"*.failed; do printf '    %s  (%s)\n' "$(basename "$f" .failed)" "$LOGS/$s/$(basename "$f" .failed).log"; done | sed -n '1,20p'
         fi
     done
 }
