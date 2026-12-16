@@ -1299,7 +1299,7 @@ with_min_coverage() {
 }
 
 sim_mincov_unit() {
-    local ds=${1%%__*} prefix=${1#*__} epi fq1 fq2 args old_ubam ubam="" ubam_dir="" mc dest rundir
+    local ds=${1%%__*} prefix=${1#*__} epi fq1 fq2 args old_ubam ubam="" ubam_dir="" mc dest rundir n
     epi=${prefix%%_err_*}
     case "$ds" in
         sim_custom) fq1="$SIM_ORIG/${epi}_files/fastq/${prefix}_read1.fq"; fq2="$SIM_ORIG/${epi}_files/fastq/${prefix}_read2.fq"
@@ -1311,7 +1311,8 @@ sim_mincov_unit() {
     esac
     for mc in $SIM_MINCOVS; do
         dest="$OUT/sim_mincov/$ds/mincov$mc/${epi}_files"
-        [ -s "$dest/${prefix}_gt_ref_msa.fasta" ] && continue      # done in an earlier, interrupted run
+        # done in an earlier, interrupted run
+        if [ -s "$dest/${prefix}_gt_ref_msa.fasta" ] || [ -e "$dest/$prefix.no_called_bases" ]; then continue; fi
         if [ -z "$ubam" ]; then
             old_ubam=$(ls "$OUT/$ds/runs/${prefix}_ubam/out/unmapped_bam/"*.bam 2>/dev/null | head -1 || true)
             if [ -n "$old_ubam" ] && [ -s "$old_ubam" ]; then
@@ -1328,8 +1329,15 @@ sim_mincov_unit() {
         run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" \
             reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" $(with_min_coverage "$args" "$mc")
         collect_assembly "$rundir" "$dest" "$prefix"
-        build_msa "$dest/${prefix}_gt_ref_msa.fasta" "$SIM_ORIG/${epi}_files/$epi.fasta" "$dest/$prefix.fasta"
-        echo "min_coverage $mc: called bases $(n_called_bases "$dest/$prefix.fasta")"
+        n=$(n_called_bases "$dest/$prefix.fasta")
+        echo "min_coverage $mc: called bases $n"
+        if [ "$n" -eq 0 ]; then
+            # no site reaches min_coverage: SA calls nothing here, and MAFFT drops the empty record
+            echo "min_coverage $mc: no called bases, no MSA (marker $prefix.no_called_bases)"
+            : >"$dest/$prefix.no_called_bases"
+        else
+            build_msa "$dest/${prefix}_gt_ref_msa.fasta" "$SIM_ORIG/${epi}_files/$epi.fasta" "$dest/$prefix.fasta"
+        fi
         cleanup_rundirs "$rundir"
     done
     if [ -n "$ubam_dir" ]; then cleanup_rundirs "$ubam_dir"; fi
