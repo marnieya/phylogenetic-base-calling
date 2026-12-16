@@ -17,6 +17,8 @@
 #   sim-gs-trial [EPI] [D]    one GENOMICON-Seq simulation + assembly, outside the stage state; prints read counts and depth
 #   sim-gs-simulate           GENOMICON-Seq amplicon reads (ARTIC v5.3.2 PCR, InSilicoSeq MiSeq) at SIM_DEPTHS
 #   sim-gs-assemble           uBAM + assembly (bwa, min_coverage=0, primer trimming) + pileup + indexing MSA
+#   sim-mincov [DATASET..]    the simulations (sim_custom sim_art sim_gs) at SIM_MINCOVS (1 2 3), SA only
+#   mincov-check              called sites per unit across min_coverage 0-3 (real and simulated): never increase
 #   ont-download              ONT runs of ONT_SHEET, merged per specimen
 #   paired-illumina-download  the Illumina runs of paired specimens, merged per mate (mates checked in step)
 #   ont-full                  ONT full depth: ARTIC pipeline (Clair3), min depth 20 (ground truth) + pileup + MSA
@@ -117,6 +119,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${GS_MUTATION_RATE:=1e-6}"
 : "${GS_DOCKER_USER:=1}"                # 1: run the container as the current user (files in OUT stay yours)
 : "${GS_CONFIG:=}"                      # extra config overrides, "KEY=value;KEY=value" (e.g. FRAGMENT_LENGTH=250:550)
+: "${SIM_MINCOVS:=1 2 3}"                 # sim-mincov; the placed simulation assemblies are min_coverage 0
 : "${GS_ASSEMBLY_ARGS:=aligner=bwa min_coverage=0 skip_mark_dupes=true}"   # + trim_coords_bed = the primer BED
 
 # ONT (ARTIC field bioinformatics, v1.12: Clair3; medaka was removed in 1.5.1). The sample sheet gives each
@@ -1264,6 +1267,129 @@ custom_assemble_unit() {
 }
 
 # ---------------------------------------------------------------------------
+# 3d) Simulations at other min_coverage values (SA only: assembly + indexing MSA; no pileup, priors or calls).
+#     Same settings as each dataset's placed assemblies (min_coverage 0) except min_coverage. Output:
+#     sim_mincov/<dataset>/mincov<k>/<EPI>_files/<prefix>.fasta, _gt_ref_msa.fasta, _assembly_outputs.json.
+#     One unit per read set: one uBAM (an existing one from the dataset's runs/ is reused), then each min_coverage.
+
+SIM_MINCOV_DATASETS="sim_custom sim_art sim_gs"
+
+sim_mincov_units() {
+    local only="${*:-$SIM_MINCOV_DATASETS}" ds prefix
+    for ds in $only; do
+        in_list "$ds" "$SIM_MINCOV_DATASETS" || die "unknown dataset: $ds (choose from: $SIM_MINCOV_DATASETS)"
+        case "$ds" in
+            sim_custom)
+                [ -f "$OUT/sim_custom/units.tsv" ] || die "run custom-sim-link first"
+                awk -F'\t' 'NR > 1 && $5 != "no_assembly_no_reads" { print $4 }' "$OUT/sim_custom/units.tsv" ;;
+            sim_art) sim_units | while IFS= read -r prefix; do
+                         if [ -e "$STATE/sim-art-assemble/$prefix.done" ]; then echo "$prefix"; fi; done ;;
+            sim_gs)  gs_units | while IFS= read -r prefix; do
+                         if [ -e "$STATE/sim-gs-assemble/$prefix.done" ]; then echo "$prefix"; fi; done ;;
+        esac | while IFS= read -r prefix; do echo "${ds}__$prefix"; done
+    done
+}
+
+# with_min_coverage ARGS K: ARGS with min_coverage set to K
+with_min_coverage() {
+    case " $1 " in
+        *" min_coverage="*) echo "$1" | sed -E "s/(^| )min_coverage=[0-9]+/\1min_coverage=$2/" ;;
+        *) echo "$1 min_coverage=$2" ;;
+    esac
+}
+
+sim_mincov_unit() {
+    local ds=${1%%__*} prefix=${1#*__} epi fq1 fq2 args old_ubam ubam="" ubam_dir="" mc dest rundir
+    epi=${prefix%%_err_*}
+    case "$ds" in
+        sim_custom) fq1="$SIM_ORIG/${epi}_files/fastq/${prefix}_read1.fq"; fq2="$SIM_ORIG/${epi}_files/fastq/${prefix}_read2.fq"
+                    args=$SIM_ASSEMBLY_ARGS ;;
+        sim_art)    fq1="$OUT/sim_art/${epi}_files/fastq/${prefix}_read1.fq"; fq2="$OUT/sim_art/${epi}_files/fastq/${prefix}_read2.fq"
+                    args=$SIM_ASSEMBLY_ARGS ;;
+        sim_gs)     fq1="$GS_ROOT/${epi}_files/fastq/${prefix}_R1.fastq.gz"; fq2="$GS_ROOT/${epi}_files/fastq/${prefix}_R2.fastq.gz"
+                    args="$GS_ASSEMBLY_ARGS trim_coords_bed=$PRIMER_DIR/$GS_PRIMER_BED" ;;
+    esac
+    for mc in $SIM_MINCOVS; do
+        dest="$OUT/sim_mincov/$ds/mincov$mc/${epi}_files"
+        [ -s "$dest/${prefix}_gt_ref_msa.fasta" ] && continue      # done in an earlier, interrupted run
+        if [ -z "$ubam" ]; then
+            old_ubam=$(ls "$OUT/$ds/runs/${prefix}_ubam/out/unmapped_bam/"*.bam 2>/dev/null | head -1 || true)
+            if [ -n "$old_ubam" ] && [ -s "$old_ubam" ]; then
+                ubam=$old_ubam; echo "uBAM reused: $ubam"
+            else
+                ubam_dir="$OUT/sim_mincov/runs/${ds}__${prefix}_ubam"
+                [ -s "$fq1" ] && [ -s "$fq2" ] || die "reads not found: $fq1 / $fq2"
+                fastq_to_ubam "$ubam_dir" "$prefix" ILLUMINA "$fq1" "$fq2"
+                ubam=$(one_file "$ubam_dir/out/unmapped_bam" "*.bam")
+            fi
+        fi
+        rundir="$OUT/sim_mincov/runs/${ds}__${prefix}_mincov$mc"
+        # shellcheck disable=SC2046
+        run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" \
+            reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" $(with_min_coverage "$args" "$mc")
+        collect_assembly "$rundir" "$dest" "$prefix"
+        build_msa "$dest/${prefix}_gt_ref_msa.fasta" "$SIM_ORIG/${epi}_files/$epi.fasta" "$dest/$prefix.fasta"
+        echo "min_coverage $mc: called bases $(n_called_bases "$dest/$prefix.fasta")"
+        cleanup_rundirs "$rundir"
+    done
+    if [ -n "$ubam_dir" ]; then cleanup_rundirs "$ubam_dir"; fi
+}
+
+# mincov-check: per unit, called bases (A/C/G/T) at each min_coverage; they should never increase with min_coverage.
+# Real: min_coverage 3 = real_current, 0-2 = real_mincov. Simulated: 0 = the dataset's placed assembly, 1-3 = sim_mincov.
+stage_mincov_check() {
+    local out="$OUT/mincov_check.tsv"
+    "$PYTHON" - "$OUT" "$out" <<'PY'
+import glob, os, re, sys
+from collections import Counter
+out_root, out = sys.argv[1], sys.argv[2]
+def called(path):
+    try:
+        return sum(len(re.findall(r"[ACGTacgt]", l)) for l in open(path) if not l.startswith(">"))
+    except OSError:
+        return None
+units = {}   # (dataset, prefix) -> {mc: called}
+for f in glob.glob(f"{out_root}/real_current/*_files/*_sub*.fasta"):
+    p = os.path.basename(f)[:-6]
+    if re.search(r"_sub[0-9.]+$", p):
+        units.setdefault(("real", p), {})[3] = called(f)
+for f in glob.glob(f"{out_root}/real_mincov/mincov*/*_files/*_sub*.fasta"):
+    if f.endswith("_msa.fasta"):
+        continue
+    p = os.path.basename(f)[:-6]; mc = int(f.split("/mincov")[-1].split("/")[0])
+    if ("real", p) in units:
+        units[("real", p)][mc] = called(f)
+for ds in ("sim_custom", "sim_art", "sim_gs"):
+    for f in glob.glob(f"{out_root}/sim_mincov/{ds}/mincov*/*_files/*.fasta"):
+        if f.endswith("_msa.fasta"):
+            continue
+        p = os.path.basename(f)[:-6]; mc = int(f.split("/mincov")[-1].split("/")[0])
+        d = units.setdefault((ds, p), {})
+        d[mc] = called(f)
+        if 0 not in d:
+            d[0] = called(f"{out_root}/{ds}/{p.split('_err_')[0]}_files/{p}.fasta")
+rows, bad, complete = [], Counter(), Counter()
+for (ds, p), d in sorted(units.items()):
+    vals = [d.get(k) for k in range(4)]
+    have = [v for v in vals if v is not None]
+    mono = all(a >= b for a, b in zip([v for v in vals if v is not None], have[1:]))
+    full = None not in vals
+    complete[ds] += full
+    if not mono:
+        bad[ds] += 1
+    rows.append([ds, p] + ["" if v is None else str(v) for v in vals] + ["yes" if mono else "NO", "yes" if full else "no"])
+with open(out, "w") as fh:
+    fh.write("dataset\tprefix\tcalled_mc0\tcalled_mc1\tcalled_mc2\tcalled_mc3\tnon_increasing\tall_four\n")
+    fh.writelines("\t".join(r) + "\n" for r in rows)
+for ds in ("real", "sim_custom", "sim_art", "sim_gs"):
+    n = sum(1 for r in rows if r[0] == ds)
+    print(f"mincov-check {ds}: {n} units, {complete[ds]} with all four min_coverage values, "
+          f"{bad[ds]} where called sites increase with min_coverage")
+print(f"  {out}")
+PY
+}
+
+# ---------------------------------------------------------------------------
 # 5) tronko hand-off
 
 TRONKO_DATASETS="real_resub sim_art sim_gs real_ont real_illumina_paired sim_custom"
@@ -1632,7 +1758,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -1678,6 +1804,9 @@ main() {
         tronko-import)    stage_tronko_import "$@" ;;
         call)             [ -x "$ERROR_ESTIMATE" ] || die "build error_estimate first: $0 preflight"
                           run_units call call_unit < <(call_units "$@") ;;
+        sim-mincov)       require SIM_GENOMES SIM_ORIG REF_FASTA REF_MSA WDL_DIR PRIMER_DIR
+                          run_units sim-mincov sim_mincov_unit < <(sim_mincov_units "$@") ;;
+        mincov-check)     stage_mincov_check ;;
         custom-sim-link)  require SIM_GENOMES SIM_ORIG
                           stage_custom_sim_link ;;
         custom-sim-assemble) require SIM_GENOMES SIM_ORIG REF_FASTA REF_MSA WDL_DIR
