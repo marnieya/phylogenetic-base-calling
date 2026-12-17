@@ -23,6 +23,7 @@
 #   paired-illumina-download  the Illumina runs of paired specimens, merged per mate (mates checked in step)
 #   ont-full                  ONT full depth: ARTIC pipeline (Clair3), min depth 20 (ground truth) + pileup + MSA
 #   ont-subsample             ONT subsamples at ONT_SUB_DEPTHS: ARTIC pipeline, min depth 3 + pileup + MSA
+#   ont-mincov                the ONT subsamples at ARTIC minimum depths ONT_MINCOVS (1 2), SA only
 #   paired-illumina-full      Illumina full depth of paired specimens (assemble_refbased, min_coverage 20) + pileup
 #   paired-illumina-subsample their subsamples (03-18 read counts), min_coverage 3 + pileup + MSA
 #   paired-gt-check           per specimen, both full-depth consensuses: pass if <= 16 internal Ns and >= 95% called
@@ -131,6 +132,9 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${ARTIC_EXTRA_ARGS:=}"
 : "${ONT_FULL_MINDEPTH:=20}"            # coverage mask of the full-depth (ground-truth) consensus, as min_coverage 20
 : "${ONT_SUB_MINDEPTH:=3}"              # subsamples, as min_coverage 3 for the real Illumina subsamples
+: "${ONT_MINCOVS:=1 2}"                  # ont-mincov: other ARTIC minimum depths for the SA curve (SA only). Not 0:
+                                         # ARTIC masks sites below the minimum depth, so 0 masks nothing (sites without
+                                         # reads would keep the reference base); 1 = every site with a read
 : "${GT_MAX_INTERNAL_N:=16}"            # paired-gt-check: most Ns allowed between the first and last called base of a
                                         # full-depth consensus (the preprint's Illumina ground truths had at most 16)
 : "${GT_MIN_CALLED:=0.95}"              # ... and least share of the genome called (preprint ground truths: median 0.994)
@@ -860,13 +864,12 @@ artic_scheme_args() {
     esac
 }
 
-# run_artic LABEL PREFIX READS MIN_DEPTH DEST: artic minion in its own folder; collects the consensus, the
-# primer-trimmed BAM and its pileup into DEST as PREFIX.fasta, PREFIX.bam, PREFIX_piledup.txt
-run_artic() {
-    local l=$1 prefix=$2 reads=$3 mindepth=$4 dest=$5 rdir model a b
-    rdir="$OUT/real_ont/runs/${prefix}_artic"
+# artic_minion LABEL PREFIX READS MIN_DEPTH RUN_DIR: artic minion in RUN_DIR (a leftover folder is moved aside);
+# checks that it wrote a consensus and that the scheme's reference is REF_FASTA
+artic_minion() {
+    local l=$1 prefix=$2 reads=$3 mindepth=$4 rdir=$5 model a b
     if [ -e "$rdir" ]; then mv "$rdir" "$rdir.failed.$(date +%Y%m%d_%H%M%S)"; fi
-    mkdir -p "$rdir" "$dest"
+    mkdir -p "$rdir"
     model=$(ont_field "$l" clair3_model)
     [ -n "$model" ] || die "$l: no clair3_model in the sheet (the SRA read headers carry no basecall model)"
     # shellcheck disable=SC2046,SC2086
@@ -879,6 +882,15 @@ run_artic() {
         a=$(seq_of "$rdir/$prefix.reference.fasta"); b=$(seq_of "$REF_FASTA")
         [ "$a" = "$b" ] || die "the primer scheme's reference differs from REF_FASTA (${#a} vs ${#b} bp)"
     fi
+}
+
+# run_artic LABEL PREFIX READS MIN_DEPTH DEST: artic minion in its own folder; collects the consensus, the
+# primer-trimmed BAM and its pileup into DEST as PREFIX.fasta, PREFIX.bam, PREFIX_piledup.txt
+run_artic() {
+    local l=$1 prefix=$2 reads=$3 mindepth=$4 dest=$5 rdir f
+    rdir="$OUT/real_ont/runs/${prefix}_artic"
+    artic_minion "$l" "$prefix" "$reads" "$mindepth" "$rdir"
+    mkdir -p "$dest"
     copy_to "$rdir/$prefix.consensus.fasta" "$dest/$prefix.fasta"
     copy_to "$rdir/$prefix.primertrimmed.rg.sorted.bam" "$dest/$prefix.bam"
     "$SAMTOOLS" mpileup -f "$REF_FASTA" "$dest/$prefix.bam" >"$dest/${prefix}_piledup.txt.tmp.$$"
@@ -953,6 +965,39 @@ ont_subsample_unit() {
         "$prefix" "$d" "$n" "$mean_len" "$glen" "$SUBSAMPLE_SEED" >"$dir/fastq/$prefix.subsample_params.tsv"
     run_artic "$l" "$prefix" "$dir/fastq/$prefix.fastq.gz" "$ONT_SUB_MINDEPTH" "$dir"
     build_msa "$dir/${prefix}_gt_ref_msa.fasta" "$dir/$l.fasta" "$dir/$prefix.fasta"
+}
+
+# ONT subsamples at the other minimum depths (ONT_MINCOVS; ont-subsample made 3): the same reads through ARTIC,
+# consensus + indexing MSA against the ONT full-depth consensus; no pileup, priors or calls.
+# Output: ont_mincov/mincov<k>/<label>_files/
+ont_mincov_units() {
+    local l d mc
+    ont_labels | while IFS= read -r l; do
+        for d in $ONT_SUB_DEPTHS; do
+            [ -e "$STATE/ont-subsample/${l}_sub$d.done" ] || continue
+            for mc in $ONT_MINCOVS; do echo "${l}_sub$d.mincov$mc"; done
+        done
+    done
+}
+
+ont_mincov_unit() {
+    local prefix=${1%.mincov*} mc=${1##*.mincov} l dir dest rdir n
+    l=${prefix%_sub*}; dir=$(ont_dir "$l")
+    dest="$OUT/ont_mincov/mincov$mc/${l}_files"
+    rdir="$OUT/ont_mincov/runs/${prefix}_mincov$mc"
+    [ -s "$dir/fastq/$prefix.fastq.gz" ] || die "reads not found: $dir/fastq/$prefix.fastq.gz"
+    artic_minion "$l" "$prefix" "$dir/fastq/$prefix.fastq.gz" "$mc" "$rdir"
+    mkdir -p "$dest"
+    copy_to "$rdir/$prefix.consensus.fasta" "$dest/$prefix.fasta"
+    n=$(n_called_bases "$dest/$prefix.fasta")
+    echo "min depth $mc: called bases $n"
+    if [ "$n" -eq 0 ]; then
+        echo "min depth $mc: no called bases, no MSA (marker $prefix.no_called_bases)"
+        : >"$dest/$prefix.no_called_bases"
+    else
+        build_msa "$dest/${prefix}_gt_ref_msa.fasta" "$dir/$l.fasta" "$dest/$prefix.fasta"
+    fi
+    cleanup_rundirs "$rdir"
 }
 
 # --- Illumina side of paired specimens: as the real runs (03-18 procedure)
@@ -1346,6 +1391,7 @@ sim_mincov_unit() {
 
 # mincov-check: per unit, called bases (A/C/G/T) at each min_coverage; they should never increase with min_coverage.
 # Real: min_coverage 3 = real_current, 0-2 = real_mincov. Simulated: 0 = the dataset's placed assembly, 1-3 = sim_mincov.
+# ONT (ARTIC minimum depth): 3 = real_ont, 1-2 = ont_mincov.
 stage_mincov_check() {
     local out="$OUT/mincov_check.tsv"
     "$PYTHON" - "$OUT" "$out" <<'PY'
@@ -1368,6 +1414,16 @@ for f in glob.glob(f"{out_root}/real_mincov/mincov*/*_files/*_sub*.fasta"):
     p = os.path.basename(f)[:-6]; mc = int(f.split("/mincov")[-1].split("/")[0])
     if ("real", p) in units:
         units[("real", p)][mc] = called(f)
+for f in glob.glob(f"{out_root}/real_ont/*_files/*_sub*.fasta"):
+    p = os.path.basename(f)[:-6]
+    if re.search(r"_sub[0-9.]+$", p):
+        units.setdefault(("ont", p), {})[3] = called(f)
+for f in glob.glob(f"{out_root}/ont_mincov/mincov*/*_files/*_sub*.fasta"):
+    if f.endswith("_msa.fasta"):
+        continue
+    p = os.path.basename(f)[:-6]; mc = int(f.split("/mincov")[-1].split("/")[0])
+    if ("ont", p) in units:
+        units[("ont", p)][mc] = called(f)
 for ds in ("sim_custom", "sim_art", "sim_gs"):
     for f in glob.glob(f"{out_root}/sim_mincov/{ds}/mincov*/*_files/*.fasta"):
         if f.endswith("_msa.fasta"):
@@ -1382,17 +1438,17 @@ for (ds, p), d in sorted(units.items()):
     vals = [d.get(k) for k in range(4)]
     have = [v for v in vals if v is not None]
     mono = all(a >= b for a, b in zip([v for v in vals if v is not None], have[1:]))
-    full = None not in vals
+    full = all(d.get(k) is not None for k in ((1, 2, 3) if ds == "ont" else range(4)))   # ONT: no 0 in ARTIC
     complete[ds] += full
     if not mono:
         bad[ds] += 1
     rows.append([ds, p] + ["" if v is None else str(v) for v in vals] + ["yes" if mono else "NO", "yes" if full else "no"])
 with open(out, "w") as fh:
-    fh.write("dataset\tprefix\tcalled_mc0\tcalled_mc1\tcalled_mc2\tcalled_mc3\tnon_increasing\tall_four\n")
+    fh.write("dataset\tprefix\tcalled_mc0\tcalled_mc1\tcalled_mc2\tcalled_mc3\tnon_increasing\tall_settings\n")
     fh.writelines("\t".join(r) + "\n" for r in rows)
-for ds in ("real", "sim_custom", "sim_art", "sim_gs"):
+for ds in ("real", "ont", "sim_custom", "sim_art", "sim_gs"):
     n = sum(1 for r in rows if r[0] == ds)
-    print(f"mincov-check {ds}: {n} units, {complete[ds]} with all four min_coverage values, "
+    print(f"mincov-check {ds}: {n} units, {complete[ds]} with every min_coverage value, "
           f"{bad[ds]} where called sites increase with min_coverage")
 print(f"  {out}")
 PY
@@ -1687,6 +1743,10 @@ manifest_units() {
             printf 'ont\t-\tfull\t%s\t%s\t%s\t%s\t%s\n' "$ONT_FULL_MINDEPTH" "$l" "$l" "$dir/$l.fasta" "$dir"
             for d in $ONT_SUB_DEPTHS; do
                 printf 'ont\t-\t%s\t%s\t%s\t%s\t%s\t%s\n' "$d" "$ONT_SUB_MINDEPTH" "$l" "${l}_sub$d" "$dir/${l}_sub$d.fasta" "$dir"
+                for mc in $ONT_MINCOVS; do
+                    printf 'ont\t-\t%s\t%s\t%s\t%s\t%s\t\n' "$d" "$mc" "$l" "${l}_sub$d" \
+                        "$OUT/ont_mincov/mincov$mc/${l}_files/${l}_sub$d.fasta"
+                done
             done
         done
         paired_labels | while IFS="$t" read -r l il; do
@@ -1907,7 +1967,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -1937,6 +1997,8 @@ main() {
                           run_units ont-download ont_download_unit < <(ont_labels) ;;
         ont-full)         require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
                           run_units ont-full ont_full_unit < <(ont_full_units) ;;
+        ont-mincov)       require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
+                          run_units ont-mincov ont_mincov_unit < <(ont_mincov_units) ;;
         ont-subsample)    require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
                           run_units ont-subsample ont_subsample_unit < <(ont_subsample_units) ;;
         paired-illumina-download) require ONT_SHEET
