@@ -869,11 +869,13 @@ artic_scheme_args() {
 artic_minion() {
     local l=$1 prefix=$2 reads=$3 mindepth=$4 rdir=$5 model a b
     if [ -e "$rdir" ]; then mv "$rdir" "$rdir.failed.$(date +%Y%m%d_%H%M%S)"; fi
-    mkdir -p "$rdir"
+    mkdir -p "$rdir/tmp"
     model=$(ont_field "$l" clair3_model)
     [ -n "$model" ] || die "$l: no clair3_model in the sheet (the SRA read headers carry no basecall model)"
+    # TMPDIR inside the run folder: artic keeps Clair3's work in <tmp>/artic_clair3_<id> and clears it first, so two
+    # runs of the same reads in a shared /tmp (seen with ont-mincov: "Directory not empty") break each other
     # shellcheck disable=SC2046,SC2086
-    ( cd "$rdir" && "$ARTIC" minion --threads "$ARTIC_THREADS" --min-depth "$mindepth" --model "$model" \
+    ( cd "$rdir" && TMPDIR="$rdir/tmp" "$ARTIC" minion --threads "$ARTIC_THREADS" --min-depth "$mindepth" --model "$model" \
         ${ARTIC_MODEL_DIR:+--model-dir "$ARTIC_MODEL_DIR"} $(artic_scheme_args "$l") $ARTIC_EXTRA_ARGS \
         --read-file "$reads" "$prefix" )
     [ -s "$rdir/$prefix.consensus.fasta" ] || die "artic wrote no $prefix.consensus.fasta"
@@ -970,12 +972,14 @@ ont_subsample_unit() {
 # ONT subsamples at the other minimum depths (ONT_MINCOVS; ont-subsample made 3): the same reads through ARTIC,
 # consensus + indexing MSA against the ONT full-depth consensus; no pileup, priors or calls.
 # Output: ont_mincov/mincov<k>/<label>_files/
+# one minimum depth after the other: two ARTIC runs of the same reads at once share a temporary folder
 ont_mincov_units() {
     local l d mc
-    ont_labels | while IFS= read -r l; do
-        for d in $ONT_SUB_DEPTHS; do
-            [ -e "$STATE/ont-subsample/${l}_sub$d.done" ] || continue
-            for mc in $ONT_MINCOVS; do echo "${l}_sub$d.mincov$mc"; done
+    for mc in $ONT_MINCOVS; do
+        ont_labels | while IFS= read -r l; do
+            for d in $ONT_SUB_DEPTHS; do
+                if [ -e "$STATE/ont-subsample/${l}_sub$d.done" ]; then echo "${l}_sub$d.mincov$mc"; fi
+            done
         done
     done
 }
@@ -1824,7 +1828,8 @@ for (ds, grp, cls) in sorted(rows):
     lines.append(f"| {ds}{'' if grp == '-' else ' ' + grp} | {cls} | " + " | ".join(cells) + " |")
 lines += ["", "Setting: min_coverage of viral-ngs assemble_refbased (ont: ARTIC minimum depth). Cell: depths x samples ="
           " assemblies expected (outcome). Bold: some of these assemblies have tronko priors or were sent for placement.",
-          "No called base: no site reached the setting's depth, so the consensus has no A/C/G/T (counted as call rate 0)."]
+          "No called base: no site reached the setting's depth, so the consensus has no A/C/G/T; such assemblies are left"
+          " out of the accuracy and call-rate means."]
 md = f"{out_root}/revision_manifest.md"
 open(md, "w").write("\n".join(lines) + "\n")
 print("\n".join(lines))
