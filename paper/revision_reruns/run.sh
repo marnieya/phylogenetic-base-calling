@@ -24,6 +24,7 @@
 #   ont-full                  ONT full depth: ARTIC pipeline (Clair3), min depth 20 (ground truth) + pileup + MSA
 #   ont-subsample             ONT subsamples at ONT_SUB_DEPTHS: ARTIC pipeline, min depth 3 + pileup + MSA
 #   ont-mincov                the ONT subsamples at ARTIC minimum depths ONT_MINCOVS (1 2), SA only
+#   trim-check                re-run a sample of empty sim-mincov assemblies: A/C/G/T before/after viral-ngs's trimming
 #   paired-illumina-full      Illumina full depth of paired specimens (assemble_refbased, min_coverage 20) + pileup
 #   paired-illumina-subsample their subsamples (03-18 read counts), min_coverage 3 + pileup + MSA
 #   paired-gt-check           per specimen, both full-depth consensuses: pass if <= 16 internal Ns and >= 95% called
@@ -132,6 +133,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${ARTIC_EXTRA_ARGS:=}"
 : "${ONT_FULL_MINDEPTH:=20}"            # coverage mask of the full-depth (ground-truth) consensus, as min_coverage 20
 : "${ONT_SUB_MINDEPTH:=3}"              # subsamples, as min_coverage 3 for the real Illumina subsamples
+: "${TRIM_CHECK_N:=5}"                    # trim-check: assemblies re-run per dataset/group and setting
 : "${ONT_MINCOVS:=1 2}"                  # ont-mincov: other ARTIC minimum depths for the SA curve (SA only). Not 0:
                                          # ARTIC masks sites below the minimum depth, so 0 masks nothing (sites without
                                          # reads would keep the reference base); 1 = every site with a read
@@ -1348,32 +1350,44 @@ with_min_coverage() {
     esac
 }
 
-sim_mincov_unit() {
-    local ds=${1%%__*} prefix=${1#*__} epi fq1 fq2 args old_ubam ubam="" ubam_dir="" mc dest rundir n
-    epi=${prefix%%_err_*}
-    case "$ds" in
-        sim_custom) fq1="$SIM_ORIG/${epi}_files/fastq/${prefix}_read1.fq"; fq2="$SIM_ORIG/${epi}_files/fastq/${prefix}_read2.fq"
+# sim_unit_inputs DS PREFIX: sets the caller's fq1, fq2 and args (assembly settings) for a simulated unit
+sim_unit_inputs() {
+    local epi=${2%%_err_*}
+    case "$1" in
+        sim_custom) fq1="$SIM_ORIG/${epi}_files/fastq/${2}_read1.fq"; fq2="$SIM_ORIG/${epi}_files/fastq/${2}_read2.fq"
                     args=$SIM_ASSEMBLY_ARGS ;;
-        sim_art)    fq1="$OUT/sim_art/${epi}_files/fastq/${prefix}_read1.fq"; fq2="$OUT/sim_art/${epi}_files/fastq/${prefix}_read2.fq"
+        sim_art)    fq1="$OUT/sim_art/${epi}_files/fastq/${2}_read1.fq"; fq2="$OUT/sim_art/${epi}_files/fastq/${2}_read2.fq"
                     args=$SIM_ASSEMBLY_ARGS ;;
-        sim_gs)     fq1="$GS_ROOT/${epi}_files/fastq/${prefix}_R1.fastq.gz"; fq2="$GS_ROOT/${epi}_files/fastq/${prefix}_R2.fastq.gz"
+        sim_gs)     fq1="$GS_ROOT/${epi}_files/fastq/${2}_R1.fastq.gz"; fq2="$GS_ROOT/${epi}_files/fastq/${2}_R2.fastq.gz"
                     args="$GS_ASSEMBLY_ARGS trim_coords_bed=$PRIMER_DIR/$GS_PRIMER_BED" ;;
+        *) die "not a simulated dataset: $1" ;;
     esac
+}
+
+# sim_unit_ubam DS PREFIX RUNS_DIR: sets the caller's ubam (the dataset's own uBAM if kept, else one made from the
+# reads in RUNS_DIR) and ubam_dir (the folder made, for clean-up; empty if reused). Needs fq1/fq2 set.
+sim_unit_ubam() {
+    local old
+    old=$(ls "$OUT/$1/runs/${2}_ubam/out/unmapped_bam/"*.bam 2>/dev/null | sed -n 1p || true)
+    if [ -n "$old" ] && [ -s "$old" ]; then
+        ubam=$old; ubam_dir=""; echo "uBAM reused: $ubam"
+    else
+        ubam_dir="$3/${1}__${2}_ubam"
+        [ -s "$fq1" ] && [ -s "$fq2" ] || die "reads not found: $fq1 / $fq2"
+        fastq_to_ubam "$ubam_dir" "$2" ILLUMINA "$fq1" "$fq2"
+        ubam=$(one_file "$ubam_dir/out/unmapped_bam" "*.bam")
+    fi
+}
+
+sim_mincov_unit() {
+    local ds=${1%%__*} prefix=${1#*__} epi fq1 fq2 args ubam="" ubam_dir="" mc dest rundir n
+    epi=${prefix%%_err_*}
+    sim_unit_inputs "$ds" "$prefix"
     for mc in $SIM_MINCOVS; do
         dest="$OUT/sim_mincov/$ds/mincov$mc/${epi}_files"
         # done in an earlier, interrupted run
         if [ -s "$dest/${prefix}_gt_ref_msa.fasta" ] || [ -e "$dest/$prefix.no_called_bases" ]; then continue; fi
-        if [ -z "$ubam" ]; then
-            old_ubam=$(ls "$OUT/$ds/runs/${prefix}_ubam/out/unmapped_bam/"*.bam 2>/dev/null | head -1 || true)
-            if [ -n "$old_ubam" ] && [ -s "$old_ubam" ]; then
-                ubam=$old_ubam; echo "uBAM reused: $ubam"
-            else
-                ubam_dir="$OUT/sim_mincov/runs/${ds}__${prefix}_ubam"
-                [ -s "$fq1" ] && [ -s "$fq2" ] || die "reads not found: $fq1 / $fq2"
-                fastq_to_ubam "$ubam_dir" "$prefix" ILLUMINA "$fq1" "$fq2"
-                ubam=$(one_file "$ubam_dir/out/unmapped_bam" "*.bam")
-            fi
-        fi
+        if [ -z "$ubam" ]; then sim_unit_ubam "$ds" "$prefix" "$OUT/sim_mincov/runs"; fi
         rundir="$OUT/sim_mincov/runs/${ds}__${prefix}_mincov$mc"
         # shellcheck disable=SC2046
         run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" \
@@ -1391,6 +1405,87 @@ sim_mincov_unit() {
         cleanup_rundirs "$rundir"
     done
     if [ -n "$ubam_dir" ]; then cleanup_rundirs "$ubam_dir"; fi
+}
+
+# trim-check: re-run a sample of simulated assemblies that came out empty in sim-mincov, keeping the run folder long
+# enough to count A/C/G/T in viral-ngs's consensus before its final trimming step (refined.fasta) and in the final
+# assembly. List: TRIM_CHECK_LIST (dataset<TAB>prefix<TAB>min_coverage); if it does not exist, it is drawn from
+# dropped_assemblies_check.tsv (check_dropped_assemblies.py): TRIM_CHECK_N per dataset/group and setting with sites
+# that have enough reads, 2 per dataset/group and setting without (controls), and TRIM_CHECK_N of the units that are
+# empty at min_coverage 2 but not at 3 (mincov_check.tsv). Output: trim_check.tsv. Writes nothing else.
+trim_check_list() {
+    local list=$1
+    [ -s "$OUT/dropped_assemblies_check.tsv" ] || die "run check_dropped_assemblies.py first (no $OUT/dropped_assemblies_check.tsv)"
+    "$PYTHON" - "$OUT" "$TRIM_CHECK_N" "$list" <<'PY'
+import csv, random, sys
+from collections import defaultdict
+out, n, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+rng = random.Random(20261220)
+groups = defaultdict(list)
+for r in csv.DictReader(open(f"{out}/dropped_assemblies_check.tsv"), delimiter="\t"):
+    ds = r["dataset"].split()[0]
+    if not ds.startswith("sim_"):
+        continue
+    enough = r["sites_with_enough_reads"] not in ("", "0")
+    groups[(r["dataset"], r["setting"], enough)].append((ds, r["prefix"], r["setting"]))
+pick = []
+for (d, mc, enough), units in sorted(groups.items()):
+    units.sort()
+    pick += rng.sample(units, min(len(units), n if enough else 2))
+nonmono = []
+for r in csv.DictReader(open(f"{out}/mincov_check.tsv"), delimiter="\t"):
+    if r["called_mc2"] == "0" and r["called_mc3"] not in ("", "0"):
+        nonmono.append((r["dataset"], r["prefix"], "2"))
+nonmono.sort()
+pick += [u for u in rng.sample(nonmono, min(len(nonmono), n)) if u not in pick]
+with open(path, "w") as fh:
+    fh.writelines("\t".join(u) + "\n" for u in pick)
+print(f"trim-check list: {len(pick)} assemblies -> {path}")
+PY
+}
+
+trim_check_units() {
+    local ds prefix mc
+    while IFS=$'\t' read -r ds prefix mc; do
+        [ -n "$prefix" ] && echo "${ds}__${prefix}.mincov$mc"
+    done <"$TRIM_CHECK_LIST"
+}
+
+trim_check_unit() {
+    local id=$1 ds prefix mc fq1 fq2 args ubam="" ubam_dir="" rundir refined final n_ref n_fin
+    ds=${id%%__*}; prefix=${id#*__}; mc=${prefix##*.mincov}; prefix=${prefix%.mincov*}
+    sim_unit_inputs "$ds" "$prefix"
+    sim_unit_ubam "$ds" "$prefix" "$OUT/trim_check/runs"
+    rundir="$OUT/trim_check/runs/$id"
+    # shellcheck disable=SC2046
+    run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" \
+        reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" $(with_min_coverage "$args" "$mc")
+    refined=$(find "$rundir" -path '*call-refine*' -name refined.fasta | sed -n 1p)
+    final=$(one_file "$rundir/out/assembly_fasta" "*.fasta")
+    [ -n "$refined" ] || die "no refined.fasta under $rundir"
+    n_ref=$(n_called_bases "$refined"); n_fin=$(n_called_bases "$final")
+    echo "min_coverage $mc: A/C/G/T before trimming $n_ref, after $n_fin"
+    mkdir -p "$OUT/trim_check/results"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$ds" "$prefix" "$mc" "$n_ref" "$n_fin" >"$OUT/trim_check/results/$id.tsv"
+    cleanup_rundirs "$rundir"
+    if [ -n "$ubam_dir" ]; then cleanup_rundirs "$ubam_dir"; fi
+}
+
+stage_trim_check() {
+    : "${TRIM_CHECK_LIST:=$OUT/trim_check_list.tsv}"
+    if [ ! -s "$TRIM_CHECK_LIST" ]; then trim_check_list "$TRIM_CHECK_LIST"; fi
+    local rc=0
+    run_units trim-check trim_check_unit < <(trim_check_units) || rc=$?
+    {
+        printf 'dataset\tprefix\tmin_coverage\tacgt_before_trimming\tacgt_final\n'
+        cat "$OUT"/trim_check/results/*.tsv 2>/dev/null || true
+    } >"$OUT/trim_check.tsv"
+    awk -F'\t' 'NR > 1 { k = $1 " min_coverage " $3; n[k]++
+                         if ($4 > 0 && $5 == 0) t[k]++; else if ($4 == 0) z[k]++; else o[k]++ }
+                END { for (k in n) printf "trim-check %s: %d re-run, %d removed by trimming, %d nothing called, %d not empty\n", k, n[k], t[k], z[k], o[k] }' \
+        "$OUT/trim_check.tsv" | sort
+    echo "  $OUT/trim_check.tsv"
+    return "$rc"
 }
 
 # mincov-check: per unit, called bases (A/C/G/T) at each min_coverage; they should never increase with min_coverage.
@@ -1828,8 +1923,9 @@ for (ds, grp, cls) in sorted(rows):
     lines.append(f"| {ds}{'' if grp == '-' else ' ' + grp} | {cls} | " + " | ".join(cells) + " |")
 lines += ["", "Setting: min_coverage of viral-ngs assemble_refbased (ont: ARTIC minimum depth). Cell: depths x samples ="
           " assemblies expected (outcome). Bold: some of these assemblies have tronko priors or were sent for placement.",
-          "No called base: no site reached the setting's depth, so the consensus has no A/C/G/T; such assemblies are left"
-          " out of the accuracy and call-rate means."]
+          "No called base: the assembly has no A/C/G/T. Either no site reached the setting's depth, or viral-ngs's final"
+          " trimming step (fasta-trim-terminal-ambigs.pl) removed a consensus that was mostly N; such assemblies are"
+          " left out of the accuracy and call-rate means."]
 md = f"{out_root}/revision_manifest.md"
 open(md, "w").write("\n".join(lines) + "\n")
 print("\n".join(lines))
@@ -1972,7 +2068,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -2002,6 +2098,8 @@ main() {
                           run_units ont-download ont_download_unit < <(ont_labels) ;;
         ont-full)         require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
                           run_units ont-full ont_full_unit < <(ont_full_units) ;;
+        trim-check)       require REF_FASTA WDL_DIR
+                          stage_trim_check ;;
         ont-mincov)       require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
                           run_units ont-mincov ont_mincov_unit < <(ont_mincov_units) ;;
         ont-subsample)    require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
