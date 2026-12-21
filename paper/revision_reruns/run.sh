@@ -1460,7 +1460,7 @@ trim_check_unit() {
     # shellcheck disable=SC2046
     run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" \
         reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" $(with_min_coverage "$args" "$mc")
-    refined=$(find "$rundir" -path '*call-refine*' -name refined.fasta | sed -n 1p)
+    refined=$(find "$rundir" -name refined.fasta | sed -n 1p)   # the refine task's work folder (call name varies)
     final=$(one_file "$rundir/out/assembly_fasta" "*.fasta")
     [ -n "$refined" ] || die "no refined.fasta under $rundir"
     n_ref=$(n_called_bases "$refined"); n_fin=$(n_called_bases "$final")
