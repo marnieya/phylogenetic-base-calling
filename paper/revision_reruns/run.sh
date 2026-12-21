@@ -27,6 +27,8 @@
 #   ont-subsample             ONT subsamples at ONT_SUB_DEPTHS: ARTIC pipeline, min depth 3 + pileup + MSA
 #   ont-mincov                the ONT subsamples at ARTIC minimum depths ONT_MINCOVS (1 2), SA only
 #   trim-check                re-run a sample of empty sim-mincov assemblies: A/C/G/T before/after viral-ngs's trimming
+#   aligner-test              bwa vs minimap2 on simulated reads, mates as given and read 2 reverse-complemented:
+#                             mapped, proper pairs, same-strand pairs; and assemble_refbased with each (R1.21)
 #   paired-illumina-full      Illumina full depth of paired specimens (assemble_refbased, min_coverage 20) + pileup
 #   paired-illumina-subsample their subsamples (03-18 read counts), min_coverage 3 + pileup + MSA
 #   paired-gt-check           per specimen, both full-depth consensuses: pass if <= 16 internal Ns and >= 95% called
@@ -68,6 +70,8 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${MAFFT:=mafft}"
 : "${SEQTK:=seqtk}"
 : "${SAMTOOLS:=samtools}"
+: "${BWA:=bwa}"                          # aligner-test only (direct alignments outside viral-ngs)
+: "${MINIMAP2:=minimap2}"                # aligner-test only
 
 # Depths used by the preprint figures
 : "${REAL_SUB_DEPTHS:=0.8 1 3 5 10 20}"
@@ -141,6 +145,9 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${ARTIC_EXTRA_ARGS:=}"
 : "${ONT_FULL_MINDEPTH:=20}"            # coverage mask of the full-depth (ground-truth) consensus, as min_coverage 20
 : "${ONT_SUB_MINDEPTH:=3}"              # subsamples, as min_coverage 3 for the real Illumina subsamples
+: "${ALIGNER_TEST_N:=5}"                 # aligner-test: genomes (seeded draw from SIM_GENOMES)
+: "${ALIGNER_TEST_DEPTHS:=1 5}"          # aligner-test: depths of the direct alignments (all three simulators have them)
+: "${ALIGNER_TEST_PIPE_DEPTH:=5}"        # aligner-test: depth of the assemble_refbased runs (custom simulation)
 : "${TRIM_CHECK_N:=5}"                    # trim-check: assemblies re-run per dataset/group and setting
 : "${ONT_MINCOVS:=1 2}"                  # ont-mincov: other ARTIC minimum depths for the SA curve (SA only). Not 0:
                                          # ARTIC masks sites below the minimum depth, so 0 masks nothing (sites without
@@ -1558,6 +1565,134 @@ trim_check_unit() {
     if [ -n "$ubam_dir" ]; then cleanup_rundirs "$ubam_dir"; fi
 }
 
+# aligner-test (R1.21): why the custom simulation is aligned with bwa. The custom simulator writes read 2 from the
+# same strand as read 1 (forward-forward pairs), and viral-ngs keeps only reads mapped in a proper pair
+# (viral-pipelines issue #509). For a seeded sample of genomes, at ALIGNER_TEST_DEPTHS, for the custom simulation
+# (beta 0.001 and 0.007), ART and GENOMICON-Seq:
+#   A) direct alignments to REF_FASTA: bwa mem and minimap2 -ax sr, each with the mates as given ("asis") and with
+#      read 2 reverse-complemented ("rc2"); per run: reads, mapped, proper pairs (flag 0x2), pairs with both mates
+#      mapped, and of those on the same strand. Mate names are normalised (trailing _1/_2 or /1 /2 dropped).
+#   B) assemble_refbased at ALIGNER_TEST_PIPE_DEPTH for the custom simulation (beta 0.001), the dataset's settings
+#      with aligner=bwa, aligner=minimap2, and aligner=minimap2 on the rc2 reads: reads aligned, called length.
+# Output: aligner_test.tsv (A) and aligner_test_pipeline.tsv (B) under OUT; work files under aligner_test/ (removed
+# per unit unless KEEP_RUN_DIRS=1). BWA, MINIMAP2 and SAMTOOLS must run on the host (or set them to wrappers).
+aligner_test_genomes() {
+    "$PYTHON" -c 'import random, sys
+g = sorted(l.split(",")[0] for l in open(sys.argv[1]) if l.startswith("EPI_ISL_"))
+print("\n".join(sorted(random.Random(20261222).sample(g, min(len(g), int(sys.argv[2]))))))' "$SIM_GENOMES" "$ALIGNER_TEST_N"
+}
+
+aligner_test_units() {
+    local epi d
+    aligner_test_genomes | while IFS= read -r epi; do
+        for d in $ALIGNER_TEST_DEPTHS; do
+            echo "sim_custom__${epi}_err_beta0.001.simulated_${d}x_cov"
+            echo "sim_custom__${epi}_err_beta0.007.simulated_${d}x_cov"
+            echo "sim_art__$(sim_prefix "$epi" "$d")"
+            echo "sim_gs__$(gs_prefix "$epi" "$d")"
+        done
+        echo "pipe__${epi}_err_beta0.001.simulated_${ALIGNER_TEST_PIPE_DEPTH}x_cov"
+    done
+}
+
+# aligner_test_reads IN OUT [rc]: FASTQ (plain or .gz) with trailing _1/_2 or /1 /2 dropped from read names; with
+# rc, each read reverse-complemented (quality reversed)
+aligner_test_reads() {
+    local cat=cat
+    case "$1" in *.gz) cat="gzip -dc" ;; esac
+    $cat "$1" | awk -v rc="${3:-}" '
+        BEGIN { c["A"]="T"; c["C"]="G"; c["G"]="C"; c["T"]="A"; c["N"]="N"; c["a"]="t"; c["c"]="g"; c["g"]="c"; c["t"]="a"; c["n"]="n" }
+        NR % 4 == 1 { sub(/(_[12]|\/[12])$/, ""); print; next }
+        rc != "" && (NR % 4 == 2 || NR % 4 == 0) {
+            o = ""; for (i = length($0); i > 0; i--) { b = substr($0, i, 1); o = o ((NR % 4 == 2) ? ((b in c) ? c[b] : "N") : b) }
+            print o; next }
+        { print }' >"$2"
+}
+
+# aligner_test_counts SAM: reads, mapped, proper, pairs both mapped, same-strand pairs (primary alignments only)
+aligner_test_counts() {
+    # flag bits by arithmetic (mawk has no and())
+    "$SAMTOOLS" view -F 0x900 "$1" | awk -F'\t' '
+        function bit(f, v) { return int(f / v) % 2 }
+        { f = $2; n++; if (!bit(f, 4)) m++; if (bit(f, 2)) p++
+          if (bit(f, 64) && !bit(f, 4) && !bit(f, 8)) { b++; if (bit(f, 16) == bit(f, 32)) ss++ } }
+        END { printf "%d\t%d\t%d\t%d\t%d", n, m, p, b, ss }'
+}
+
+aligner_test_unit() {
+    local id=$1 ds prefix depth work fq1 fq2 args ref r1 r2 r2rc orient aln sam row ubam rundir rd n called
+    ds=${id%%__*}; prefix=${id#*__}; depth=${prefix##*.simulated_}; depth=${depth%x_cov}
+    work="$OUT/aligner_test/$id"; ref="$OUT/aligner_test/ref/ref.fasta"
+    rm -rf "$work"; mkdir -p "$work" "$OUT/aligner_test/results"
+    if [ "$ds" = pipe ]; then
+        sim_unit_inputs sim_custom "$prefix"
+        aligner_test_reads "$fq1" "$work/r1.fq"; aligner_test_reads "$fq2" "$work/r2.fq"; aligner_test_reads "$fq2" "$work/r2rc.fq" rc
+        : >"$work/rows.tsv"
+        for aln in bwa minimap2 minimap2_rc2; do
+            r2="$work/r2.fq"; [ "$aln" = minimap2_rc2 ] && r2="$work/r2rc.fq"
+            fastq_to_ubam "$work/${aln}_ubam" "$prefix" ILLUMINA "$work/r1.fq" "$r2"
+            ubam=$(one_file "$work/${aln}_ubam/out/unmapped_bam" "*.bam")
+            rundir="$work/${aln}_assembly"
+            # shellcheck disable=SC2046
+            run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" \
+                $(echo "$args" | sed -E 's/(^| )aligner=[^ ]+//') aligner="${aln%_rc2}"
+            rd=$("$PYTHON" -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("assemble_refbased.align_to_ref_merged_reads_aligned", ""))' "$rundir/outputs.json")
+            called=$(n_called_bases "$(one_file "$rundir/out/assembly_fasta" "*.fasta")")
+            n=$(( $(wc -l <"$work/r1.fq") / 4 * 2 ))
+            echo "$aln: reads $n, reads aligned $rd, called bases $called"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$prefix" "$depth" "$aln" "$n" "$rd" "$called" >>"$work/rows.tsv"
+        done
+        mv "$work/rows.tsv" "$OUT/aligner_test/results/$id.pipe.tsv"
+    else
+        sim_unit_inputs "$ds" "$prefix"
+        [ -s "$fq1" ] && [ -s "$fq2" ] || die "reads not found: $fq1 / $fq2"
+        aligner_test_reads "$fq1" "$work/r1.fq"; aligner_test_reads "$fq2" "$work/r2.fq"; aligner_test_reads "$fq2" "$work/r2rc.fq" rc
+        : >"$work/rows.tsv"
+        for orient in asis rc2; do
+            r2="$work/r2.fq"; [ "$orient" = rc2 ] && r2="$work/r2rc.fq"
+            for aln in bwa minimap2; do
+                sam="$work/$aln.$orient.sam"
+                if [ "$aln" = bwa ]; then "$BWA" mem -t 2 "$ref" "$work/r1.fq" "$r2" >"$sam" 2>"$work/$aln.$orient.log"
+                else "$MINIMAP2" -ax sr -t 2 "$ref" "$work/r1.fq" "$r2" >"$sam" 2>"$work/$aln.$orient.log"; fi
+                row=$(aligner_test_counts "$sam")
+                echo "$aln $orient: reads, mapped, proper, pairs both mapped, same strand = $(echo "$row" | tr '\t' ' ')"
+                printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$ds" "$prefix" "$depth" "$aln" "$orient" "$row" >>"$work/rows.tsv"
+            done
+        done
+        mv "$work/rows.tsv" "$OUT/aligner_test/results/$id.tsv"
+    fi
+    cleanup_rundirs "$work"
+}
+
+stage_aligner_test() {
+    local rc=0 t
+    mkdir -p "$OUT/aligner_test/ref"
+    if [ ! -s "$OUT/aligner_test/ref/ref.fasta.bwt" ]; then
+        cp "$REF_FASTA" "$OUT/aligner_test/ref/ref.fasta"
+        "$BWA" index "$OUT/aligner_test/ref/ref.fasta" 2>"$OUT/aligner_test/ref/bwa_index.log"
+    fi
+    run_units aligner-test aligner_test_unit < <(aligner_test_units) || rc=$?
+    t=$(printf '\t')
+    {
+        printf 'dataset\tprefix\tdepth\taligner\tread2\treads\tmapped\tproper_pairs_reads\tpairs_both_mapped\tpairs_same_strand\n'
+        cat "$OUT"/aligner_test/results/*__*.tsv 2>/dev/null | grep -v "^$" | awk -F"$t" 'NF == 10' || true
+    } >"$OUT/aligner_test.tsv"
+    {
+        printf 'prefix\tdepth\trun\treads\treads_aligned\tcalled_bases\n'
+        cat "$OUT"/aligner_test/results/*.pipe.tsv 2>/dev/null || true
+    } >"$OUT/aligner_test_pipeline.tsv"
+    awk -F"$t" 'NR > 1 { k = $1 " " $3 "x " $4 " " $5; ds = $1; if ($2 ~ /beta0.001/) k = "sim_custom b0.001 " $3 "x " $4 " " $5
+                         if ($2 ~ /beta0.007/) k = "sim_custom b0.007 " $3 "x " $4 " " $5
+                         n[k]++; r[k] += $6; m[k] += $7; p[k] += $8; b[k] += $9; s[k] += $10 }
+        END { for (k in n) printf "%-34s %d units: mapped %5.1f%%  proper %5.1f%%  same-strand pairs %5.1f%%\n", k, n[k],
+              100 * m[k] / r[k], 100 * p[k] / r[k], b[k] ? 100 * s[k] / b[k] : 0 }' "$OUT/aligner_test.tsv" | sort
+    awk -F"$t" 'NR > 1 { n[$3]++; r[$3] += $4; a[$3] += $5; c[$3] += $6 }
+        END { for (k in n) printf "pipeline %-13s %d units: reads aligned %5.1f%%, mean called bases %d\n", k, n[k], 100 * a[k] / r[k], c[k] / n[k] }' \
+        "$OUT/aligner_test_pipeline.tsv" | sort
+    echo "  $OUT/aligner_test.tsv"; echo "  $OUT/aligner_test_pipeline.tsv"
+    return "$rc"
+}
+
 stage_trim_check() {
     : "${TRIM_CHECK_LIST:=$OUT/trim_check_list.tsv}"
     if [ ! -s "$TRIM_CHECK_LIST" ]; then trim_check_list "$TRIM_CHECK_LIST"; fi
@@ -2159,7 +2294,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -2189,6 +2324,8 @@ main() {
                           run_units ont-download ont_download_unit < <(ont_labels) ;;
         ont-full)         require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
                           run_units ont-full ont_full_unit < <(ont_full_units) ;;
+        aligner-test)     require SIM_GENOMES SIM_ORIG REF_FASTA WDL_DIR
+                          stage_aligner_test ;;
         trim-check)       require REF_FASTA WDL_DIR
                           stage_trim_check ;;
         ont-mincov)       require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
