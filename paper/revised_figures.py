@@ -231,7 +231,7 @@ def _threshold_colorbar(fig, pp_color):
     cb.set_label("PP threshold", fontsize=FS - 1)
 
 
-def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
+def draw_figure(panels, depths, metric, filename, err_scale="symlog", one_style=False):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -250,8 +250,8 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
             pm = means.get(d)
             if pm is None:
                 continue
-            ls = LINESTYLES[i % len(LINESTYLES)]
-            open_sa = len(depths) > 1 and i == 0    # SA has no line: the first depth's points are open
+            ls = "-" if one_style else LINESTYLES[i % len(LINESTYLES)]
+            open_sa = not one_style and len(depths) > 1 and i == 0   # SA has no line: first depth's points open
             xs = [p["cr"] for p in pm["PP"]]
             ys = [p[metric] for p in pm["PP"]]
             ax.plot(xs, ys, color=pp_color, linestyle=ls, linewidth=1.3, zorder=3)
@@ -310,7 +310,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
     handles += [Patch(color=sa_color, label="SA"), Patch(color=pp_color, label="PP"),
                 Line2D([], [], color="black", marker="o", markerfacecolor="none", markersize=REC_MS - 1,
                        linestyle="none", label=f"PP at {_fmt_threshold(THRESHOLDS[REC_IDX])}")]
-    handles += [Line2D([], [], color="0.3", linestyle=LINESTYLES[i % len(LINESTYLES)], linewidth=1.5,
+    handles += [] if one_style else [Line2D([], [], color="0.3", linestyle=LINESTYLES[i % len(LINESTYLES)], linewidth=1.5,
                        marker="o", markersize=5, markerfacecolor="white" if (len(depths) > 1 and i == 0) else "0.3",
                        markeredgecolor="0.3", label=f"{d}x") for i, d in enumerate(depths)]
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.845, 0.97), fontsize=FS - 1,
@@ -343,24 +343,28 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", required=True, help="run.sh OUT")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--depths", nargs="+", default=["1", "5"], help="depths compared within a panel")
+    ap.add_argument("--depths", nargs="+", default=["1", "5"],
+                    help="depths compared within a panel; 'all' = every depth (" + ", ".join(st.DEPTHS)
+                         + "), drawn in one line style, files *_all.pdf")
     ap.add_argument("--rebuild", action="store_true")
     ap.add_argument("--err-scale", choices=["symlog", "linear"], default="symlog")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     keys = [k for _, ks in FIGURES for k in ks]
     data = load_data(a.root, a.out, keys, a.rebuild)
-    tag = "v".join(a.depths)
+    one_style = a.depths == ["all"]
+    depths = list(st.DEPTHS) if one_style else a.depths
+    tag = "all" if one_style else "v".join(depths)
     rows, captions = [], []
     for fig_name, ks in FIGURES:
-        panels = build_panels(data, ks, a.depths)
+        panels = build_panels(data, ks, depths)
         if not panels:
             continue
         for metric in ("acc", "err_called", "err_genome"):
-            draw_figure(panels, a.depths, metric, os.path.join(a.out, f"revised_{fig_name}_{metric}_{tag}.pdf"),
-                        a.err_scale)
+            draw_figure(panels, depths, metric, os.path.join(a.out, f"revised_{fig_name}_{metric}_{tag}.pdf"),
+                        a.err_scale, one_style)
         captions.append(f"revised_{fig_name}_*_{tag}.pdf\n"
-                        + CAPTION[fig_name].format(depths=" and ".join(f"{d}x" for d in a.depths)) + "\n")
+                        + CAPTION[fig_name].format(depths=", ".join(f"{d}x" for d in depths)) + "\n")
         for ds, settings, means in panels:
             for d, pm in means.items():
                 for s in settings:
@@ -371,15 +375,15 @@ def main(argv=None):
                 for t, p in enumerate(pm["PP"]):
                     rows.append([fig_name, ds, d, "PP", _fmt_threshold(THRESHOLDS[t]), pm["n"], 0, ""]
                                 + [p[k] for k in METRIC_KEYS])
-    with open(os.path.join(a.out, "revised_figures_coords.csv"), "w", newline="") as fh:
+    with open(os.path.join(a.out, f"revised_figures_coords_{tag}.csv"), "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["figure", "dataset", "depth", "method", "setting_or_threshold", "n_units_in_mean",
                     "n_left_out", "call_rate_left_out_as_0", "call_rate", "accuracy", "errors_per_10k_called",
                     "errors_per_10k_genome"])
         w.writerows(rows)
-    with open(os.path.join(a.out, "revised_figures_captions.txt"), "w") as fh:
+    with open(os.path.join(a.out, f"revised_figures_captions_{tag}.txt"), "w") as fh:
         fh.write("\n".join(captions))
-    print(f"wrote {os.path.join(a.out, 'revised_figures_coords.csv')} and revised_figures_captions.txt",
+    print(f"wrote {os.path.join(a.out, f'revised_figures_coords_{tag}.csv')} and revised_figures_captions_{tag}.txt",
           file=sys.stderr)
 
 

@@ -80,21 +80,27 @@ def test_means_leave_out_empty_sa_settings(tmp_path):
 def test_main_without_drawing(tmp_path, monkeypatch):
     root, out = _root(tmp_path), tmp_path / "figs"
     drawn = []
-    monkeypatch.setattr(rf, "draw_figure", lambda panels, depths, metric, filename, err_scale: drawn.append(
-        (os.path.basename(filename), [p[0] for p in panels], depths, metric)))
+    monkeypatch.setattr(rf, "draw_figure", lambda panels, depths, metric, filename, err_scale, one_style=False:
+                        drawn.append((os.path.basename(filename), [p[0] for p in panels], depths, metric, one_style)))
     rf.main(["--root", str(root), "--out", str(out)])
     names = [d[0] for d in drawn]
     assert names == [f"revised_{f}_{m}_1v5.pdf" for f in ("real", "sim") for m in ("acc", "err_called", "err_genome")]
     assert drawn[0][1] == ["real", "ont"] and drawn[3][1] == ["sim_art"]   # no GENOMICON-Seq file in this OUT
-    lines = list(csv.DictReader(open(out / "revised_figures_coords.csv")))
+    lines = list(csv.DictReader(open(out / "revised_figures_coords_1v5.csv")))
     ont_sa1 = [r for r in lines if r["dataset"] == "ont" and r["depth"] == "5" and r["method"] == "SA"
                and r["setting_or_threshold"] == "1"][0]
     assert (ont_sa1["n_units_in_mean"], ont_sa1["n_left_out"]) == ("1", "1")
     assert not [r for r in lines if r["dataset"] == "sim_custom"]
-    assert (out / "revised_figures_captions.txt").read_text().startswith("revised_real_*_1v5.pdf")
+    assert (out / "revised_figures_captions_1v5.txt").read_text().startswith("revised_real_*_1v5.pdf")
     # second run reads the cache
     monkeypatch.setattr(rf, "score_dataset", lambda *a: (_ for _ in ()).throw(AssertionError("re-read")))
     rf.main(["--root", str(root), "--out", str(out)])
+    # every depth in one line style: separate *_all files, the 1v5 ones untouched
+    drawn.clear()
+    rf.main(["--root", str(root), "--out", str(out), "--depths", "all"])
+    assert [d[0] for d in drawn][:3] == [f"revised_real_{m}_all.pdf" for m in ("acc", "err_called", "err_genome")]
+    assert drawn[0][2] == st.DEPTHS and drawn[0][4] is True
+    assert (out / "revised_figures_coords_all.csv").exists() and (out / "revised_figures_coords_1v5.csv").exists()
 
 
 def test_labels_stay_inside_close_and_apart():
