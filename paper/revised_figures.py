@@ -157,6 +157,20 @@ def _method_colors():
     return cm.tab10.colors[1], cm.tab10.colors[2]
 
 
+def _spread_labels(ax, labels, min_dx=48.0, min_dy=8.0):
+    """labels: [(annotation, x, y)]. Raise a label (offset in points) while it would overlap one already placed."""
+    ax.autoscale_view()
+    k = 72.0 / ax.figure.dpi
+    placed = []
+    for ann, x, y in sorted(labels, key=lambda t: ax.transData.transform((t[1], t[2]))[1]):
+        px, py = (v * k for v in ax.transData.transform((x, y)))
+        dy = 3.0
+        while any(abs(px - qx) < min_dx and abs(py + dy - qy) < min_dy for qx, qy in placed):
+            dy += min_dy
+        ann.xyann = (4, dy)
+        placed.append((px, py + dy))
+
+
 def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
     import matplotlib
     matplotlib.use("Agg")
@@ -166,8 +180,10 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
 
     sa_color, pp_color = _method_colors()
     n = len(panels)
-    fig, axes = plt.subplots(1, n, figsize=(3.4 * n + 1.6, 3.2), squeeze=False)
+    # one y-axis for the figure, so the datasets compare directly
+    fig, axes = plt.subplots(1, n, figsize=(3.4 * n + 1.6, 3.2), squeeze=False, sharey=True)
     axes = axes[0]
+    labels = {}
     for col, (ax, (ds, settings, means)) in enumerate(zip(axes, panels)):
         title, marker = LOOK[ds]
         for i, d in enumerate(depths):
@@ -190,23 +206,31 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
                 ax.scatter(m["cr"], m[metric], marker=marker, s=SA_SIZE,
                            facecolor="white" if open_sa else sa_color, edgecolor=sa_color if open_sa else "black",
                            linewidth=1.2 if open_sa else 0.5, zorder=7)
-                ax.annotate(f"mincov={s}", (m["cr"], m[metric]), xytext=(4, 3), textcoords="offset points",
-                            fontsize=FS - 2.5, zorder=8)
+                ann = ax.annotate(f"mincov={s}", (m["cr"], m[metric]), xytext=(4, 3), textcoords="offset points",
+                                  fontsize=FS - 2.5, zorder=8)
+                labels.setdefault(col, []).append((ann, m["cr"], m[metric]))
         ax.set_title(title, fontsize=FS + 1)
         ax.set_xlabel("Call rate (called sites / 29,903)", fontsize=FS)
         if col == 0:
             ax.set_ylabel(METRIC_LABELS[metric], fontsize=FS)
         ax.tick_params(labelsize=FS - 1)
-        if metric != "acc":
+        if metric == "acc":
+            ax.ticklabel_format(axis="y", useOffset=False, style="plain")   # 0.9995, not "+1" and -0.0005
+        else:
             if err_scale == "symlog":   # linear below 1 error per 10,000, so zero errors stay on the axis
                 try:
                     ax.set_yscale("symlog", linthresh=1, linscale=0.6)
                 except TypeError:          # matplotlib < 3.3
                     ax.set_yscale("symlog", linthreshy=1, linscaley=0.6)
-            ax.set_ylim(bottom=0)
         ax.text(-0.16 if col == 0 else -0.1, 1.05, "abcdefgh"[col], transform=ax.transAxes,
                 fontsize=FS + 3, fontweight="bold", va="bottom")
         ax.grid(alpha=0.25, linewidth=0.5)
+    # limits once every panel is drawn (the y-axis is shared: setting them earlier would fit the first panel only)
+    axes[0].autoscale_view()
+    if metric != "acc":
+        axes[0].set_ylim(bottom=0)
+    for col, ax in enumerate(axes):
+        _spread_labels(ax, labels.get(col, []))
 
     handles = [Line2D([], [], color="0.4", marker=LOOK[ds][1], linestyle="none", markersize=6,
                       label=LOOK[ds][0]) for ds, _, _ in panels]
