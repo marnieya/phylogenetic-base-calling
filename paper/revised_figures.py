@@ -157,42 +157,38 @@ def _method_colors():
     return cm.tab10.colors[1], cm.tab10.colors[2]
 
 
-def _place_labels(ax, labels, obstacles, w=40.0, h=7.0, gap=4.0):
-    """Place each SA label (offset in points) so that it stays inside the axes, does not overlap a label
-    already placed and does not sit on a PP point. labels: [(annotation, x, y)]; obstacles: [(x, y)] in data
-    units. Tries right of the point, then left, at heights 3, -10, 10, -17, 17, ... points; keeps the first
-    position that is clear, else the clear-most one."""
+def _place_labels(ax, labels, gap=4.0):
+    """Place each SA label (offset in points) close to its point: right of it, else left, at most about one
+    label height above or below. It must stay inside the axes and should not overlap a label already placed;
+    it may cover the PP line (labels are drawn above it, on a light background). A label moved from its
+    default spot (right, just above) gets a thin leader line to its point. labels: [(annotation, x, y)]."""
+    from matplotlib.text import Text
     k = 72.0 / ax.figure.dpi
+    renderer = ax.figure.canvas.get_renderer()
     bb = ax.get_window_extent()
     x0, y0, x1, y1 = bb.x0 * k, bb.y0 * k, bb.x1 * k, bb.y1 * k
     pt = lambda x, y: tuple(v * k for v in ax.transData.transform((x, y)))
-    obs = [pt(x, y) for x, y in obstacles]
-    dys = [3.0]
-    for step in range(1, 7):
-        dys += [3.0 - 6.5 * step - 0.5, 3.0 + 7.0 * step]
     placed = []
     for ann, x, y in sorted(labels, key=lambda t: pt(t[1], t[2])[1]):
         px, py = pt(x, y)
+        ext = Text.get_window_extent(ann, renderer)          # the text itself, as drawn
+        w, h = ext.width * k + 1.0, ext.height * k + 1.0
+        candidates = [(side, dy) for side in ("right", "left") for dy in (2.0, -h - 2.0, h + 2.0, -h / 2.0)]
         best = None
-        for side in ("right", "left"):
-            for dy in dys:
-                lx = px + gap if side == "right" else px - gap - w
-                ly = py + dy
-                box = (lx, ly, lx + w, ly + h)
-                outside = box[0] < x0 or box[2] > x1 or box[1] < y0 or box[3] > y1
-                hits = sum(not (box[2] < q[0] or box[0] > q[2] or box[3] < q[1] or box[1] > q[3]) for q in placed)
-                hits += sum(box[0] <= ox <= box[2] and box[1] <= oy <= box[3] for ox, oy in obs)
-                cost = hits + (100 if outside else 0) + abs(dy) / 100.0
-                if best is None or cost < best[0]:
-                    best = (cost, side, dy, box)
-                if cost < 1:
-                    break
-            if best[0] < 1:
-                break
-        _, side, dy, box = best
+        for rank, (side, dy) in enumerate(candidates):
+            lx = px + gap if side == "right" else px - gap - w
+            box = (lx, py + dy, lx + w, py + dy + h)
+            outside = box[0] < x0 or box[2] > x1 or box[1] < y0 or box[3] > y1
+            hits = sum(not (box[2] <= q[0] or box[0] >= q[2] or box[3] <= q[1] or box[1] >= q[3]) for q in placed)
+            cost = 100 * outside + 10 * hits + rank
+            if best is None or cost < best[0]:
+                best = (cost, side, dy, box, rank)
+        _, side, dy, box, rank = best
         ann.xyann = (gap, dy) if side == "right" else (-gap, dy)
         ann.set_ha("left" if side == "right" else "right")
         ann.set_va("bottom")
+        if ann.arrow_patch is not None:
+            ann.arrow_patch.set_visible(rank != 0)
         placed.append(box)
 
 
@@ -218,7 +214,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
     # one y-axis for the figure, so the datasets compare directly
     fig, axes = plt.subplots(1, n, figsize=(3.4 * n + 1.6, 3.2), squeeze=False, sharey=True)
     axes = axes[0]
-    labels, obstacles = {}, {}
+    labels = {}
     for col, (ax, (ds, settings, means)) in enumerate(zip(axes, panels)):
         title, marker = LOOK[ds]
         for i, d in enumerate(depths):
@@ -231,7 +227,6 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
             ys = [p[metric] for p in pm["PP"]]
             ax.plot(xs, ys, color=pp_color, linestyle=ls, linewidth=1.3, marker=marker, markersize=PP_MS,
                     markeredgewidth=0, zorder=3)
-            obstacles.setdefault(col, []).extend(zip(xs, ys))
             r = pm["PP"][REC_IDX]
             ax.plot(r["cr"], r[metric], marker="o", markersize=REC_MS, markerfacecolor="none",
                     markeredgecolor="black", markeredgewidth=1.0, linestyle="none", zorder=6)
@@ -242,8 +237,12 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
                 ax.scatter(m["cr"], m[metric], marker=marker, s=SA_SIZE,
                            facecolor="white" if open_sa else sa_color, edgecolor=sa_color if open_sa else "black",
                            linewidth=1.2 if open_sa else 0.5, zorder=7)
-                ann = ax.annotate(f"mincov={s}", (m["cr"], m[metric]), xytext=(4, 3), textcoords="offset points",
-                                  fontsize=FS - 2.5, zorder=8)
+                ann = ax.annotate(f"mincov={s}", (m["cr"], m[metric]), xytext=(4, 2), textcoords="offset points",
+                                  fontsize=FS - 2.5, zorder=8,
+                                  bbox=dict(boxstyle="square,pad=0.1", facecolor="white", edgecolor="none",
+                                            alpha=0.75),
+                                  arrowprops=dict(arrowstyle="-", color="0.5", linewidth=0.4, shrinkA=0,
+                                                  shrinkB=3))
                 labels.setdefault(col, []).append((ann, m["cr"], m[metric]))
         ax.set_title(title, fontsize=FS + 1)
         ax.set_xlabel("Call rate (called sites / 29,903)", fontsize=FS)
@@ -270,7 +269,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
             _error_ticks(ax)
     fig.tight_layout(rect=(0, 0, 0.84, 1))   # final axes positions, then the labels
     for col, ax in enumerate(axes):
-        _place_labels(ax, labels.get(col, []), obstacles.get(col, []))
+        _place_labels(ax, labels.get(col, []))
 
     handles = [Line2D([], [], color="0.4", marker=LOOK[ds][1], linestyle="none", markersize=6,
                       label=LOOK[ds][0]) for ds, _, _ in panels]

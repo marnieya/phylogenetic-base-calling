@@ -97,27 +97,35 @@ def test_main_without_drawing(tmp_path, monkeypatch):
     rf.main(["--root", str(root), "--out", str(out)])
 
 
-def test_labels_stay_inside_and_apart():
-    """Labels of SA points at the top edge and on top of each other end up inside the axes, without overlap,
-    and error-axis ticks are readable numbers (in-memory Agg figure, nothing written)."""
+def test_labels_stay_inside_close_and_apart():
+    """Labels of SA points at the top edge and on top of each other end up inside the axes, apart, and within
+    about one label height of their point; a moved label shows its leader line. Error-axis ticks are readable
+    numbers (in-memory Agg figure, nothing written)."""
     mpl = pytest.importorskip("matplotlib")
     mpl.use("Agg")
     import matplotlib.pyplot as plt
     fig, ax = plt.subplots(figsize=(3.4, 3.2))
     ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1)
-    pts = [(0.95, 1.0), (0.95, 0.995), (0.94, 0.99), (0.5, 0.5)]
-    labels = [(ax.annotate(f"mincov={i}", p, xytext=(4, 3), textcoords="offset points", fontsize=5), *p)
-              for i, p in enumerate(pts)]
-    rf._place_labels(ax, labels, obstacles=[(0.5, 0.52)])
+    ax.set_ylim(0, 1.05)                    # matplotlib's default 5% margin above the highest point
+    pts = [(0.95, 1.0), (0.95, 0.995), (0.5, 0.5)]
+    labels = [(ax.annotate(f"mincov={i}", p, xytext=(4, 2), textcoords="offset points", fontsize=5,
+                           arrowprops=dict(arrowstyle="-")), *p) for i, p in enumerate(pts)]
+    rf._place_labels(ax, labels)
     fig.canvas.draw()
     inner = ax.get_window_extent()
-    boxes = [a.get_window_extent() for a, _, _ in labels]
-    for b in boxes:
+    from matplotlib.text import Text
+    renderer = fig.canvas.get_renderer()
+    boxes = [Text.get_window_extent(a, renderer) for a, _, _ in labels]   # the text only, not its leader line
+    px_per_pt = fig.dpi / 72.0
+    for (a, x, y), b in zip(labels, boxes):
         assert b.x0 >= inner.x0 - 1 and b.x1 <= inner.x1 + 1 and b.y0 >= inner.y0 - 1 and b.y1 <= inner.y1 + 1
+        qx, qy = ax.transData.transform((x, y))
+        assert abs(qy - (b.y0 + b.y1) / 2) <= 16 * px_per_pt          # within about one label height
     for i in range(len(boxes)):
         for j in range(i + 1, len(boxes)):
             assert not boxes[i].overlaps(boxes[j])
+    assert labels[2][0].arrow_patch.get_visible() is False             # the free label stays in its default spot
+    assert any(a.arrow_patch.get_visible() for a, _, _ in labels[:2])  # the crowded ones moved, with a leader
     ax.set_yscale("symlog", linthresh=1)
     ax.set_ylim(0, 25)
     rf._error_ticks(ax)
