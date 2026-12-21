@@ -24,6 +24,7 @@ The custom simulation is not drawn (main figures: established simulators only).
 
 import argparse
 import csv
+import math
 import os
 import pickle
 import sys
@@ -157,17 +158,52 @@ def _method_colors():
     return cm.tab10.colors[1], cm.tab10.colors[2]
 
 
-def _place_labels(ax, labels, gap=4.0):
+def _merge_close_labels(ax, labels, radius):
+    """Labels of one depth's SA points that sit within a marker's width of each other become one label
+    (mincov=0-2): their results are practically the same. labels: [(annotation, x, y, setting, group)].
+    Returns the labels to place; the others are hidden."""
+    k = 72.0 / ax.figure.dpi
+    pt = lambda x, y: tuple(v * k for v in ax.transData.transform((x, y)))
+    out, used = [], set()
+    for i, (ann, x, y, s, g) in enumerate(labels):
+        if i in used:
+            continue
+        members = [i]
+        for j in range(i + 1, len(labels)):          # grow the cluster: any member within 2 radii
+            if j in used or labels[j][4] != g:
+                continue
+            pj = pt(labels[j][1], labels[j][2])
+            if any(math.dist(pj, pt(labels[m][1], labels[m][2])) <= 2 * radius for m in members):
+                members.append(j)
+        used.update(members)
+        if len(members) > 1:
+            settings = sorted(labels[m][3] for m in members)
+            contiguous = settings == list(range(settings[0], settings[-1] + 1))
+            text = (f"mincov={settings[0]}\u2013{settings[-1]}" if contiguous
+                    else "mincov=" + ",".join(str(v) for v in settings))
+            ann.set_text(text)
+            ann.xy = (sum(labels[m][1] for m in members) / len(members),
+                      sum(labels[m][2] for m in members) / len(members))
+            for m in members[1:]:
+                labels[m][0].set_visible(False)
+        out.append((ann, ann.xy[0], ann.xy[1]))
+    return out
+
+
+def _place_labels(ax, labels, markers=(), radius=3.0, gap=4.0):
     """Place each SA label (offset in points) close to its point: right of it, else left, at most about one
-    label height above or below. It must stay inside the axes and should not overlap a label already placed;
-    it may cover the PP line (labels are drawn above it, on a light background). A label moved from its
-    default spot (right, just above) gets a thin leader line to its point. labels: [(annotation, x, y)]."""
+    label height above or below. It must stay inside the axes and should not overlap a label already placed or
+    cover an SA marker (markers: [(x, y)] in data units, radius in points); it may cover the PP line (labels
+    are drawn above it, on a light background). A label moved from its default spot (right, just above) gets
+    a thin leader line to its point. labels: [(annotation, x, y)]."""
     from matplotlib.text import Text
     k = 72.0 / ax.figure.dpi
     renderer = ax.figure.canvas.get_renderer()
     bb = ax.get_window_extent()
     x0, y0, x1, y1 = bb.x0 * k, bb.y0 * k, bb.x1 * k, bb.y1 * k
     pt = lambda x, y: tuple(v * k for v in ax.transData.transform((x, y)))
+    marker_boxes = [(mx - radius, my - radius, mx + radius, my + radius) for mx, my in (pt(*m) for m in markers)]
+    overlaps = lambda a, b: not (a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3])
     placed = []
     for ann, x, y in sorted(labels, key=lambda t: pt(t[1], t[2])[1]):
         px, py = pt(x, y)
@@ -179,7 +215,7 @@ def _place_labels(ax, labels, gap=4.0):
             lx = px + gap if side == "right" else px - gap - w
             box = (lx, py + dy, lx + w, py + dy + h)
             outside = box[0] < x0 or box[2] > x1 or box[1] < y0 or box[3] > y1
-            hits = sum(not (box[2] <= q[0] or box[0] >= q[2] or box[3] <= q[1] or box[1] >= q[3]) for q in placed)
+            hits = sum(overlaps(box, q) for q in placed) + sum(overlaps(box, q) for q in marker_boxes)
             cost = 100 * outside + 10 * hits + rank
             if best is None or cost < best[0]:
                 best = (cost, side, dy, box, rank)
@@ -243,7 +279,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
                                             alpha=0.75),
                                   arrowprops=dict(arrowstyle="-", color="0.5", linewidth=0.4, shrinkA=0,
                                                   shrinkB=3))
-                labels.setdefault(col, []).append((ann, m["cr"], m[metric]))
+                labels.setdefault(col, []).append((ann, m["cr"], m[metric], s, i))
         ax.set_title(title, fontsize=FS + 1)
         ax.set_xlabel("Call rate (called sites / 29,903)", fontsize=FS)
         if col == 0:
@@ -269,7 +305,10 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
             _error_ticks(ax)
     fig.tight_layout(rect=(0, 0, 0.84, 1))   # final axes positions, then the labels
     for col, ax in enumerate(axes):
-        _place_labels(ax, labels.get(col, []))
+        col_labels = labels.get(col, [])
+        radius = math.sqrt(SA_SIZE) / 2.0 + 0.5            # SA marker, in points
+        _place_labels(ax, _merge_close_labels(ax, col_labels, radius),
+                      markers=[(x, y) for _, x, y, _, _ in col_labels], radius=radius)
 
     handles = [Line2D([], [], color="0.4", marker=LOOK[ds][1], linestyle="none", markersize=6,
                       label=LOOK[ds][0]) for ds, _, _ in panels]
