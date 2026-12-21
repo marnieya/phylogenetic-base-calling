@@ -12,7 +12,6 @@ from pytest import approx
 PAPER = os.path.join(os.path.dirname(__file__), "..", "paper")
 sys.path.insert(0, PAPER)
 import scoring_table as st  # noqa: E402
-import revised_figures as rf  # noqa: E402
 from plot_common import GENOME_LENGTH, THRESHOLDS, THRESHOLDS_LOG10, N_THRESHOLDS  # noqa: E402
 
 HEADER = "sample,pos,n_reads,GT,SA,PR,LL,PP,PR_val,LL_val,PP_val\n"
@@ -109,12 +108,14 @@ def test_scoring_table_by_hand(tmp_path):
     assert all(u["T_reads"] == "4" for u in units)
 
 
-def test_threshold_rule_matches_revised_figures():
+def test_threshold_rule_is_the_strict_comparison():
+    """A row passes threshold t when log10 PP > log10 t (the preprint's rule); first_passing gives the first."""
     rng = random.Random(7)
     vals = [0.0, float("nan")] + [THRESHOLDS_LOG10[i] for i in range(N_THRESHOLDS - 1)]
     vals += [-rng.random() * 10 ** -rng.randint(0, 12) for _ in range(500)]
     for v in vals:
-        assert st.first_passing(v) == rf.first_passing_threshold(v), v
+        expected = [t for t in range(N_THRESHOLDS) if v > THRESHOLDS_LOG10[t]]
+        assert list(range(st.first_passing(v), N_THRESHOLDS)) == expected, v
 
 
 def test_parse_label():

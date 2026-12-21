@@ -1,5 +1,6 @@
-"""paper/revised_figures.py: reading and scoring on synthetic call files (no plotting)."""
+"""paper/revised_figures.py: data and means on a synthetic run.sh OUT folder (drawing stubbed out)."""
 
+import csv
 import math
 import os
 import random
@@ -7,144 +8,88 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "paper"))
 import revised_figures as rf  # noqa: E402
-from compare_nucleotides import compare_nucleotides  # noqa: E402
+import scoring_table as st  # noqa: E402
 from plot_common import GENOME_LENGTH, THRESHOLDS_LOG10, N_THRESHOLDS  # noqa: E402
 
-HEADER = "sample,pos,n_reads,gt,SA,PR,LL,PP,PR_val,LL_val,PP_val\n"
+HEADER = "sample,pos,n_reads,GT,SA,PR,LL,PP,PR_val,LL_val,PP_val\n"
+G = GENOME_LENGTH
 
 
-def _rows(label, n, seed):
+def _unit(root, folder, ds, unit, prefix, n, seed, empty=()):
+    """Call-file rows for one unit plus an MSA per SA setting (an empty marker for the settings in `empty`)."""
     rng = random.Random(seed)
-    rows = []
+    gt = "".join(rng.choice("ACGT") for _ in range(n))
+    rows, asm_placed = [], []
     for pos in range(1, n + 1):
-        gt = rng.choice("ACGTR")
-        sa = rng.choice("ACGTNN")
-        pp = rng.choice("ACGTY")
-        # log10 PP: exact 0, values near the thresholds, ordinary values, and NaN (no PP base)
-        pp_val = rng.choice([0.0, THRESHOLDS_LOG10[rng.randrange(N_THRESHOLDS - 1)],
-                             -rng.random() * 1e-6, -rng.random(), float("nan")])
-        rows.append(f"{label},{pos},3,{gt},{sa},{pp},{pp},{pp},0,0,{pp_val}\n")
+        sa = rng.choice("ACGTN")
+        pp = rng.choice("ACGT")
+        v = rng.choice([0.0, -1e-7, -0.3, THRESHOLDS_LOG10[rng.randrange(N_THRESHOLDS - 1)]])
+        rows.append(f"{prefix},{pos},3,{gt[pos - 1]},{sa},{pp},{pp},{pp},0,0,{v}\n")
+        asm_placed.append(sa)
+    _, _, placed, settings, _ = st.DATASETS[ds]
+    for s in settings:
+        d = (root / folder / f"{unit}_files" if s == placed else
+             root / ("real_mincov" if ds == "real" else "ont_mincov" if ds == "ont" else f"sim_mincov/{ds}")
+             / f"mincov{s}" / f"{unit}_files")
+        d.mkdir(parents=True, exist_ok=True)
+        if s in empty:
+            (d / f"{prefix}.no_called_bases").write_text("")
+            continue
+        asm = "".join(asm_placed) if s == placed else "".join(rng.choice("ACGTN") for _ in range(n))
+        full = gt + "A" * (G - n)
+        (d / f"{prefix}_gt_ref_msa.fasta").write_text(f">gt\n{full}\n>ref\n{full}\n>a\n{asm + 'N' * (G - n)}\n")
     return rows
 
 
-def _write(tmp_path, rows, name="calls.txt"):
-    p = tmp_path / name
-    p.write_text(HEADER + "".join(rows))
-    return str(p)
+def _root(tmp_path):
+    root = tmp_path / "OUT"
+    files = {
+        ("real_current", "real"): [("R1", "R1_sub1", 1, ()), ("R1", "R1_sub5", 2, ()), ("R2", "R2_sub1", 3, (0,))],
+        ("real_ont", "ont"): [("O1", "O1_sub5", 4, ()), ("O2", "O2_sub5", 5, (1,))],
+        ("sim_art", "sim_art"): [("EPI_ISL_1", "EPI_ISL_1_err_artMSv3.simulated_1x_cov", 6, ())],
+    }
+    for (folder, ds), units in files.items():
+        lines = []
+        for unit, prefix, seed, empty in units:
+            lines += _unit(root, folder, ds, unit, prefix, 40, seed, empty)
+        (root / folder).mkdir(parents=True, exist_ok=True)
+        (root / folder / st.MLE_FILE).write_text(HEADER + "".join(lines))
+    return root
 
 
-def _reference(rows):
-    """The preprint pipeline's per-unit accumulation (roc_sim_data / roc_real_data loops)."""
-    sa = [0.0, 0.0]
-    thr = [[0.0, 0] for _ in range(N_THRESHOLDS)]
-    for r in rows:
-        f = r.strip().split(",")
-        a, c = compare_nucleotides(f[4], f[3])
-        sa[0] += a
-        sa[1] += c
-        pa, _ = compare_nucleotides(f[7], f[3])
-        v = float(f[10])
-        for t in range(N_THRESHOLDS):
-            if v > THRESHOLDS_LOG10[t]:
-                thr[t][0] += pa
-                thr[t][1] += 1
-    return sa, thr
-
-
-def test_parse_label():
-    assert rf.parse_label("SRR1_sub0.8", "real") == ("SRR1", "-", "sub0.8")
-    assert rf.parse_label("ERR4969117", "real") == ("ERR4969117", "-", "full")
-    assert rf.parse_label("EPI_ISL_18106665_err_beta0.007.simulated_1x_cov", "sim") == \
-        ("EPI_ISL_18106665", "beta0.007", "sub1")
-    assert rf.parse_label("EPI_ISL_1_err_artMSv3.simulated_0.8x_cov", "sim") == ("EPI_ISL_1", "artMSv3", "sub0.8")
-
-
-def test_first_passing_threshold_matches_strict_comparison():
-    vals = THRESHOLDS_LOG10[:-1] + [0.0, -1e-17, -0.5, -3.0, float("nan")]
-    for v in vals:
-        k = rf.first_passing_threshold(v)
-        expected = [t for t in range(N_THRESHOLDS) if v > THRESHOLDS_LOG10[t]]
-        assert list(range(k, N_THRESHOLDS)) == expected, v
-
-
-def test_unit_scores_match_reference(tmp_path):
-    rows = _rows("SRR1_sub1", 400, 1)
-    data = rf.read_calls(_write(tmp_path, rows), "real")
-    m = rf.unit_metrics(data[("-", "sub1")]["SRR1"])
-    sa, thr = _reference(rows)
-    assert math.isclose(m["SA"]["cr"], sa[1] / GENOME_LENGTH)
-    assert math.isclose(m["SA"]["acc"], sa[0] / sa[1])
-    assert math.isclose(m["SA"]["err_genome"], (sa[1] - sa[0]) / GENOME_LENGTH * 1e4)
-    for t in range(N_THRESHOLDS):
-        a, n = thr[t]
-        assert math.isclose(m["PP"][t]["cr"], n / GENOME_LENGTH)
-        if n:
-            assert math.isclose(m["PP"][t]["acc"], a / n)
-            assert math.isclose(m["PP"][t]["err_called"], (1 - a / n) * 1e4, abs_tol=1e-9)
-        else:
-            assert math.isnan(m["PP"][t]["acc"])
-
-
-def test_full_depth_rows_mark_the_unit_only(tmp_path):
-    rows = _rows("ONT1", 50, 2) + _rows("ONT1_sub5", 50, 3)
-    data = rf.read_calls(_write(tmp_path, rows), "real")
-    assert data[("-", "full")] == {"ONT1": None}
-    assert set(data[("-", "sub5")]) == {"ONT1"}
-
-
-def test_means_are_over_units_with_calls(tmp_path):
-    rows = _rows("ONT1_sub1", 300, 4) + _rows("ONT2", 20, 5) + _rows("ONT3_sub1", 300, 6)
-    data = {"ont": rf.read_calls(_write(tmp_path, rows), "real")}
-    series, report = rf.build_series(data, ["ont"], ["sub1"])
-    pm = series[0][2]["sub1"]
-    one = rf.unit_metrics(data["ont"][("-", "sub1")]["ONT1"])
-    three = rf.unit_metrics(data["ont"][("-", "sub1")]["ONT3"])
-    # ONT2 has full-depth calls only: it belongs to the dataset but stays out of the 1x means
-    assert pm["n_called"] == 2 and report == [("ont", "sub1", 2, 1)]
-    for k in ("cr", "acc", "err_called", "err_genome"):
-        assert math.isclose(pm["SA"][k], (one["SA"][k] + three["SA"][k]) / 2)
-        assert math.isclose(pm["PP"][10][k], (one["PP"][10][k] + three["PP"][10][k]) / 2)
-
-
-def test_build_series_picks_the_custom_error_rate(tmp_path):
-    rows = (_rows("EPI_ISL_1_err_beta0.007.simulated_1x_cov", 100, 7)
-            + _rows("EPI_ISL_1_err_beta0.001.simulated_1x_cov", 100, 8))
-    data = {"sim_custom": rf.read_calls(_write(tmp_path, rows), "sim")}
-    series, report = rf.build_series(data, ["sim_custom"], ["sub1", "sub5"])
-    (label, note, means, key), = series
-    assert key == "sim_custom" and set(means) == {"sub1"}
-    m = rf.unit_metrics(data["sim_custom"][("beta0.007", "sub1")]["EPI_ISL_1"])
-    assert math.isclose(means["sub1"]["SA"]["cr"], m["SA"]["cr"])
-    assert report == [("sim_custom", "sub1", 1, 0)]
+def test_means_leave_out_empty_sa_settings(tmp_path):
+    root = _root(tmp_path)
+    data = {"real": rf.score_dataset(str(root), "real")}
+    pm = rf.panel_means(data["real"][("-", "1")], st.DATASETS["real"][3])
+    assert pm["n"] == 2
+    m0, n_in, n_out, cr0 = pm["SA"][0]
+    assert (n_in, n_out) == (1, 1)          # R2's min_coverage 0 assembly is empty
+    r1 = data["real"][("-", "1")]["R1"]["SA"][0]
+    assert math.isclose(m0["cr"], r1["cr"]) and math.isclose(cr0, r1["cr"] / 2)
+    _, n_in, n_out, _ = pm["SA"][3]
+    assert (n_in, n_out) == (2, 0)
+    # the placed SA equals the call file's SA column
+    with open(root / "real_current" / st.MLE_FILE) as fh:
+        rows = [r for r in csv.DictReader(fh) if r["sample"] == "R1_sub1"]
+    C = sum(r["SA"] != "N" for r in rows)
+    assert math.isclose(data["real"][("-", "1")]["R1"]["SA"][3]["cr"], C / G)
 
 
 def test_main_without_drawing(tmp_path, monkeypatch):
-    root, out = tmp_path / "OUT", tmp_path / "figs"
-    files = {
-        "real_current": _rows("SRR1_sub1", 60, 9) + _rows("SRR1_sub5", 60, 10) + _rows("SRR1_sub10", 60, 11),
-        "real_ont": _rows("ONT1", 40, 12) + _rows("ONT1_sub5", 40, 13) + _rows("ONT2", 40, 14),
-        "sim_custom": _rows("EPI_ISL_1_err_beta0.007.simulated_1x_cov", 60, 15),
-        "sim_art": _rows("EPI_ISL_1_err_artMSv3.simulated_1x_cov", 60, 16),
-    }
-    for folder, rows in files.items():
-        (root / folder).mkdir(parents=True)
-        (root / folder / rf.MLE_FILE).write_text(HEADER + "".join(rows))
+    root, out = _root(tmp_path), tmp_path / "figs"
     drawn = []
-    monkeypatch.setattr(rf, "draw_figure", lambda series, depths, metric, filename, err_scale: drawn.append(
-        (os.path.basename(filename), [s[0] for s in series], depths, metric)))
-    monkeypatch.setattr(sys, "argv", ["revised_figures.py", "--root", str(root), "--out", str(out)])
-    rf.main()
+    monkeypatch.setattr(rf, "draw_figure", lambda panels, depths, metric, filename, err_scale: drawn.append(
+        (os.path.basename(filename), [p[0] for p in panels], depths, metric)))
+    rf.main(["--root", str(root), "--out", str(out)])
     names = [d[0] for d in drawn]
-    assert names == ["revised_sim_sa_pp_1v5.pdf", "revised_newaxis_sim_sa_pp_1v5.pdf",
-                     "revised_newaxis_genome_sim_sa_pp_1v5.pdf", "revised_sa_pp_1v5.pdf",
-                     "revised_newaxis_sa_pp_1v5.pdf", "revised_newaxis_genome_sa_pp_1v5.pdf",
-                     "revised_sa_pp_5v10.pdf"]
-    assert (out / "revised_figures_cache.pkl").exists()
-    lines = (out / "revised_figures_coords.csv").read_text().splitlines()
-    # ONT at 5x: the mean is over ONT1 only (ONT2 has no 5x calls); no ONT panel at 1x
-    ont5 = [l for l in lines if l.startswith("sa_pp_1v5,ont,sub5,") and ",SA," in l]
-    assert ont5 and ont5[0].split(",")[3] == "1"
-    assert not [l for l in lines if l.startswith("sa_pp_1v5,ont,sub1,")]
-    # second run reads the cache, not the files
-    monkeypatch.setattr(rf, "read_calls", lambda *a: (_ for _ in ()).throw(AssertionError("re-read")))
-    rf.main()
+    assert names == [f"revised_{f}_{m}_1v5.pdf" for f in ("real", "sim") for m in ("acc", "err_called", "err_genome")]
+    assert drawn[0][1] == ["real", "ont"] and drawn[3][1] == ["sim_art"]   # no GENOMICON-Seq file in this OUT
+    lines = list(csv.DictReader(open(out / "revised_figures_coords.csv")))
+    ont_sa1 = [r for r in lines if r["dataset"] == "ont" and r["depth"] == "5" and r["method"] == "SA"
+               and r["setting_or_threshold"] == "1"][0]
+    assert (ont_sa1["n_units_in_mean"], ont_sa1["n_left_out"]) == ("1", "1")
+    assert not [r for r in lines if r["dataset"] == "sim_custom"]
+    assert (out / "revised_figures_captions.txt").read_text().startswith("revised_real_*_1v5.pdf")
+    # second run reads the cache
+    monkeypatch.setattr(rf, "score_dataset", lambda *a: (_ for _ in ()).throw(AssertionError("re-read")))
+    rf.main(["--root", str(root), "--out", str(out)])
