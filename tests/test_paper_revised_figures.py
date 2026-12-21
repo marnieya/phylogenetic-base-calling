@@ -6,6 +6,8 @@ import os
 import random
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "paper"))
 import revised_figures as rf  # noqa: E402
 import scoring_table as st  # noqa: E402
@@ -93,3 +95,31 @@ def test_main_without_drawing(tmp_path, monkeypatch):
     # second run reads the cache
     monkeypatch.setattr(rf, "score_dataset", lambda *a: (_ for _ in ()).throw(AssertionError("re-read")))
     rf.main(["--root", str(root), "--out", str(out)])
+
+
+def test_labels_stay_inside_and_apart():
+    """Labels of SA points at the top edge and on top of each other end up inside the axes, without overlap,
+    and error-axis ticks are readable numbers (in-memory Agg figure, nothing written)."""
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(3.4, 3.2))
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    pts = [(0.95, 1.0), (0.95, 0.995), (0.94, 0.99), (0.5, 0.5)]
+    labels = [(ax.annotate(f"mincov={i}", p, xytext=(4, 3), textcoords="offset points", fontsize=5), *p)
+              for i, p in enumerate(pts)]
+    rf._place_labels(ax, labels, obstacles=[(0.5, 0.52)])
+    fig.canvas.draw()
+    inner = ax.get_window_extent()
+    boxes = [a.get_window_extent() for a, _, _ in labels]
+    for b in boxes:
+        assert b.x0 >= inner.x0 - 1 and b.x1 <= inner.x1 + 1 and b.y0 >= inner.y0 - 1 and b.y1 <= inner.y1 + 1
+    for i in range(len(boxes)):
+        for j in range(i + 1, len(boxes)):
+            assert not boxes[i].overlaps(boxes[j])
+    ax.set_yscale("symlog", linthresh=1)
+    ax.set_ylim(0, 25)
+    rf._error_ticks(ax)
+    assert [t.get_text() for t in ax.get_yticklabels()] == ["0", "0.2", "0.5", "1", "2", "5", "10", "20"]
+    plt.close(fig)
