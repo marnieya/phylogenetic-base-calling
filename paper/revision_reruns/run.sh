@@ -11,6 +11,8 @@
 #   real-resub-assemble       their assemblies at min_coverage 1, 2 (SA only) and 3 (+ pileup, for tronko and calls)
 #   real-current              one folder of links to each real run's current files and priors (all labels + full)
 #   custom-sim-link           sim_custom/: links to the preprint custom-simulation units (1680); units.tsv says what is missing
+#   custom-sim-simulate       custom-simulation reads at CUSTOM_SIM_NEW_DEPTHS (10 20), the preprint's simulator and
+#                             per-site error-rate files; then custom-sim-link again, custom-sim-assemble
 #   custom-sim-assemble       the custom-simulation units without an assembly, from their reads (bwa, min_coverage=0)
 #   sim-art-simulate          ART MiSeq reads from the 70 GISAID genomes at SIM_DEPTHS (the real paper labels)
 #   sim-art-assemble          uBAM + assembly (bwa, min_coverage=0) + pileup + indexing MSA
@@ -71,6 +73,12 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${REAL_SUB_DEPTHS:=0.8 1 3 5 10 20}"
 : "${SIM_DEPTHS:=0.8 1 3 5 10 20}"
 : "${CUSTOM_SIM_DEPTHS:=0.2 0.5 0.8 1 2 3 4 5}"            # the preprint's custom simulation
+: "${CUSTOM_SIM_NEW_DEPTHS:=10 20}"      # custom simulation, depths added in the revision (custom-sim-simulate)
+: "${CUSTOM_PLACE_DEPTHS:=0.8 1 3 5 10 20}"   # custom-simulation depths that get tronko priors (the real paper labels)
+: "${CUSTOM_SIM_SCRIPT:=/space/s1/marniella/lenore-scripts/simulate_paired_end_reads_fastq_error.pl}"
+: "${CUSTOM_SIM_READ_LEN:=215}"          # as the preprint (scripts/legacy/step1_gisaid_to_fastq.sh): read length 215,
+: "${CUSTOM_SIM_INSERT:=50}"             # insert argument 50, read pairs = depth x genome length / 430
+: "${PERL:=perl}"
 : "${CUSTOM_SIM_ERRORS:=beta0.001 beta0.004 beta0.007}"         # new simulations (ART, GENOMICON-Seq) at the real paper labels
 : "${ONT_SUB_DEPTHS:=${REAL_SUB_DEPTHS}}"   # ONT and paired-Illumina subsamples: the real paper labels
 
@@ -1246,10 +1254,12 @@ stage_custom_sim_link() {
     local root="$OUT/sim_custom"
     mkdir -p "$root"
     find "$root" -maxdepth 3 -type l -delete    # old links only
-    "$PYTHON" - "$SIM_ORIG" "$root" "$CUSTOM_SIM_ERRORS" "$CUSTOM_SIM_DEPTHS" "$(sim_genomes | tr '\n' ' ')" <<'PY'
+    "$PYTHON" - "$SIM_ORIG" "$root" "$CUSTOM_SIM_ERRORS" "$CUSTOM_SIM_DEPTHS" "$(sim_genomes | tr '\n' ' ')" \
+        "$CUSTOM_SIM_NEW_DEPTHS" <<'PY'
 import glob, os, re, sys
 orig, root, errors, depths = sys.argv[1], sys.argv[2], sys.argv[3].split(), sys.argv[4].split()
 genomes = sys.argv[5].split()
+new_depths = sys.argv[6].split()
 
 def link(src, dst):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -1271,6 +1281,16 @@ for g in genomes:
     if os.path.exists(os.path.join(src, f"{g}.fasta")):
         link(os.path.join(src, f"{g}.fasta"), os.path.join(dst, f"{g}.fasta"))
     for e in errors:
+        for dep in new_depths:
+            # depths added in the revision: reads and assembly only under OUT (custom-sim-simulate, -assemble)
+            p = f"{g}_err_{e}.simulated_{dep}x_cov"
+            reads = all(os.path.exists(os.path.join(dst, "fastq", f"{p}_read{m}.fq")) for m in (1, 2))
+            if os.path.exists(os.path.join(dst, f"{p}_gt_ref_msa.fasta")):   # the assembly unit's last step
+                status = "new_assembled"
+            else:
+                status = "new_needs_assembly" if reads else "new_no_reads"
+            counts[status] = counts.get(status, 0) + 1
+            rows.append((g, e, dep, p, status))
         for dep in depths:
             p = f"{g}_err_{e}.simulated_{dep}x_cov"
             asm = find_assembly(src, g, e, dep)
@@ -1298,16 +1318,78 @@ print(f"sim_custom: {len(rows)} units: " + ", ".join(f"{k} {v}" for k, v in sort
 PY
 }
 
+# custom-sim-simulate: reads for the custom simulation at CUSTOM_SIM_NEW_DEPTHS, as the preprint made them
+# (scripts/legacy/step1_gisaid_to_fastq.sh): the same simulator (CUSTOM_SIM_SCRIPT), the genome's own per-site
+# error-rate file from the preprint (<EPI>_err_<beta>, read only), read length 215, insert argument 50, read pairs =
+# depth x genome length / 430 (truncated). Runs in a temporary folder under OUT with links to the inputs, so nothing
+# is written to SIM_ORIG. Output: sim_custom/<EPI>_files/fastq/<prefix>_read{1,2}.fq + <prefix>.sim_params.tsv.
+custom_simulate_units() {
+    local epi e d
+    sim_genomes | while IFS= read -r epi; do
+        for e in $CUSTOM_SIM_ERRORS; do
+            for d in $CUSTOM_SIM_NEW_DEPTHS; do echo "${epi}_err_$e.simulated_${d}x_cov"; done
+        done
+    done
+}
+
+custom_simulate_unit() {
+    local prefix=$1 epi beta depth dir genome errf len n_pairs seed tmpd r1 r2 f n
+    epi=${prefix%%_err_*}; beta=${prefix#*_err_}; beta=${beta%%.simulated_*}
+    depth=${prefix##*.simulated_}; depth=${depth%x_cov}
+    dir=$(custom_dir "$epi")
+    genome="$SIM_ORIG/${epi}_files/$epi.fasta"; errf="$SIM_ORIG/${epi}_files/${epi}_err_$beta"
+    [ -s "$genome" ] || die "genome not found: $genome"
+    [ -s "$errf" ] || die "per-site error-rate file not found: $errf"
+    [ -f "$CUSTOM_SIM_SCRIPT" ] || die "simulator not found: $CUSTOM_SIM_SCRIPT"
+    len=$("$SEQTK" seq "$genome" | awk 'NR == 2 { print length($0); exit }')
+    n=$(wc -l <"$errf" | tr -d ' ')
+    [ "$n" -eq "$len" ] || die "$errf has $n rates for $len sites (the simulator needs one per site)"
+    n_pairs=$(awk -v d="$depth" -v L="$len" -v rl="$CUSTOM_SIM_READ_LEN" 'BEGIN { printf "%d", d * L / (2 * rl) }')
+    mkdir -p "$dir/fastq"
+    tmpd=$(mktemp -d "$dir/fastq/.sim.XXXXXX")
+    ln -s "$genome" "$tmpd/$epi.fasta"; ln -s "$errf" "$tmpd/${epi}_err_$beta"
+    # the simulator calls rand() without srand (the preprint's reads are not reproducible); seeded here from the
+    # unit name, as for ART, by running the unchanged script under srand(seed). It writes
+    # <error file>.simulated_<prefix>_read{1,2}.fq next to the error file, i.e. in tmpd
+    seed=$(printf '%s' "$prefix" | cksum | awk '{ print $1 % 2147483647 }')
+    ( cd "$tmpd" && "$PERL" -e 'srand(shift @ARGV); my $s = shift @ARGV; $0 = $s; do $s; die $@ if $@;' \
+        "$seed" "$CUSTOM_SIM_SCRIPT" "$tmpd/$epi.fasta" "$tmpd/${epi}_err_$beta" "${depth}x_cov" \
+        "$CUSTOM_SIM_READ_LEN" "$CUSTOM_SIM_INSERT" "$n_pairs" )
+    r1=$(find "$tmpd" -maxdepth 1 -name '*read1.fq' | sed -n 1p); r2=$(find "$tmpd" -maxdepth 1 -name '*read2.fq' | sed -n 1p)
+    if [ -z "$r1" ] || [ -z "$r2" ]; then
+        die "the simulator wrote no *read1.fq / *read2.fq in $tmpd: $(ls "$tmpd" | tr '\n' ' ')"
+    fi
+    for f in "$r1" "$r2"; do
+        n=$(( $(wc -l <"$f") / 4 ))
+        [ "$n" -eq "$n_pairs" ] || die "$(basename "$f"): expected $n_pairs reads, found $n"
+    done
+    echo "simulator wrote $(basename "$r1"), $(basename "$r2"): $n_pairs pairs each"
+    mv "$r1" "$dir/fastq/${prefix}_read1.fq"
+    mv "$r2" "$dir/fastq/${prefix}_read2.fq"
+    rm -rf "$tmpd"
+    printf 'prefix\tgenome_length\tdepth\tread_pairs\tread_length\tinsert_argument\terror_rate_file\tsimulator\tseed\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$prefix" "$len" "$depth" "$n_pairs" "$CUSTOM_SIM_READ_LEN" "$CUSTOM_SIM_INSERT" "$errf" "$CUSTOM_SIM_SCRIPT" "$seed" \
+        >"$dir/fastq/$prefix.sim_params.tsv"
+}
+
 custom_assemble_units() {
     [ -f "$OUT/sim_custom/units.tsv" ] || die "run custom-sim-link first"
-    awk -F'\t' 'NR > 1 && ($5 == "needs_assembly" || $5 == "reassembled") { print $4 }' "$OUT/sim_custom/units.tsv"
+    awk -F'\t' 'NR > 1 && ($5 == "needs_assembly" || $5 == "reassembled" || $5 == "new_needs_assembly" ||
+                         $5 == "new_assembled") { print $4 }' "$OUT/sim_custom/units.tsv"
+}
+
+# custom_reads PREFIX N: read file N (1, 2) of a custom-simulation unit: under OUT (depths added in the revision)
+# if there, else the preprint's
+custom_reads() {
+    local epi=${1%%_err_*}
+    if [ -s "$(custom_dir "$epi")/fastq/${1}_read$2.fq" ]; then echo "$(custom_dir "$epi")/fastq/${1}_read$2.fq"
+    else echo "$SIM_ORIG/${epi}_files/fastq/${1}_read$2.fq"; fi
 }
 
 custom_assemble_unit() {
     local prefix=$1 epi dir runs ubam
     epi=${prefix%%_err_*}; dir=$(custom_dir "$epi"); runs="$OUT/sim_custom/runs"
-    fastq_to_ubam "$runs/${prefix}_ubam" "$prefix" ILLUMINA \
-        "$SIM_ORIG/${epi}_files/fastq/${prefix}_read1.fq" "$SIM_ORIG/${epi}_files/fastq/${prefix}_read2.fq"
+    fastq_to_ubam "$runs/${prefix}_ubam" "$prefix" ILLUMINA "$(custom_reads "$prefix" 1)" "$(custom_reads "$prefix" 2)"
     ubam=$(one_file "$runs/${prefix}_ubam/out/unmapped_bam" "*.bam")
     # shellcheck disable=SC2086
     run_miniwdl "$runs/${prefix}_assembly" "$WDL_DIR/assemble_refbased.wdl" \
@@ -1333,7 +1415,8 @@ sim_mincov_units() {
         case "$ds" in
             sim_custom)
                 [ -f "$OUT/sim_custom/units.tsv" ] || die "run custom-sim-link first"
-                awk -F'\t' 'NR > 1 && $5 != "no_assembly_no_reads" { print $4 }' "$OUT/sim_custom/units.tsv" ;;
+                awk -F'\t' 'NR > 1 && $5 != "no_assembly_no_reads" && $5 != "new_no_reads" &&
+                             $5 != "new_needs_assembly" { print $4 }' "$OUT/sim_custom/units.tsv" ;;
             sim_art) sim_units | while IFS= read -r prefix; do
                          if [ -e "$STATE/sim-art-assemble/$prefix.done" ]; then echo "$prefix"; fi; done ;;
             sim_gs)  gs_units | while IFS= read -r prefix; do
@@ -1354,7 +1437,7 @@ with_min_coverage() {
 sim_unit_inputs() {
     local epi=${2%%_err_*}
     case "$1" in
-        sim_custom) fq1="$SIM_ORIG/${epi}_files/fastq/${2}_read1.fq"; fq2="$SIM_ORIG/${epi}_files/fastq/${2}_read2.fq"
+        sim_custom) fq1=$(custom_reads "$2" 1); fq2=$(custom_reads "$2" 2)
                     args=$SIM_ASSEMBLY_ARGS ;;
         sim_art)    fq1="$OUT/sim_art/${epi}_files/fastq/${2}_read1.fq"; fq2="$OUT/sim_art/${epi}_files/fastq/${2}_read2.fq"
                     args=$SIM_ASSEMBLY_ARGS ;;
@@ -1584,7 +1667,11 @@ placement_candidates() {
         # units with an assembly (preprint or re-assembled) and no prior
         awk -F'\t' 'NR > 1 { print $1 "\t" $4 }' "$OUT/sim_custom/units.tsv" | while IFS="$(printf '\t')" read -r epi prefix; do
             dir=$(custom_dir "$epi")
+            depth=${prefix##*.simulated_}; depth=${depth%x_cov}
+            in_list "$depth" "$CUSTOM_PLACE_DEPTHS" || continue
             [ -s "$dir/$prefix.fasta" ] || continue
+            # assembled in the revision (not a link to the preprint): only once the unit finished (indexing MSA made)
+            if [ ! -L "$dir/$prefix.fasta" ] && [ ! -s "$dir/${prefix}_gt_ref_msa.fasta" ]; then continue; fi
             if [ -e "$dir/tronko_PP/$prefix.PP.txt" ] || [ -e "$dir/tronko_PP/raw/$prefix.PP.txt" ]; then continue; fi
             printf '%s\t%s\n' "$prefix" "$dir"
         done
@@ -2068,7 +2155,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -2124,6 +2211,8 @@ main() {
         manifest)         stage_manifest ;;
         custom-sim-link)  require SIM_GENOMES SIM_ORIG
                           stage_custom_sim_link ;;
+        custom-sim-simulate) require SIM_GENOMES SIM_ORIG
+                          run_units custom-sim-simulate custom_simulate_unit < <(custom_simulate_units) ;;
         custom-sim-assemble) require SIM_GENOMES SIM_ORIG REF_FASTA REF_MSA WDL_DIR
                           run_units custom-sim-assemble custom_assemble_unit < <(custom_assemble_units) ;;
         concat)           stage_concat ;;
