@@ -1364,8 +1364,12 @@ custom_simulate_unit() {
         [ "$n" -eq "$n_pairs" ] || die "$(basename "$f"): expected $n_pairs reads, found $n"
     done
     echo "simulator wrote $(basename "$r1"), $(basename "$r2"): $n_pairs pairs each"
-    mv "$r1" "$dir/fastq/${prefix}_read1.fq"
-    mv "$r2" "$dir/fastq/${prefix}_read2.fq"
+    # the simulator ends the mates' names in _1 / _2, which Picard's FastqToSam rejects as different names; drop the
+    # suffix, as the preprint did (scripts/legacy/step1_gisaid_to_fastq.sh: sed 's/_[1-2]$//')
+    awk 'NR % 4 == 1 { sub(/_[12]$/, "") } { print }' "$r1" >"$dir/fastq/${prefix}_read1.fq"
+    awk 'NR % 4 == 1 { sub(/_[12]$/, "") } { print }' "$r2" >"$dir/fastq/${prefix}_read2.fq"
+    cmp -s <(awk 'NR % 4 == 1' "$dir/fastq/${prefix}_read1.fq") <(awk 'NR % 4 == 1' "$dir/fastq/${prefix}_read2.fq") ||
+        die "mate names differ after dropping the _1/_2 suffix"
     rm -rf "$tmpd"
     printf 'prefix\tgenome_length\tdepth\tread_pairs\tread_length\tinsert_argument\terror_rate_file\tsimulator\tseed\n%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$prefix" "$len" "$depth" "$n_pairs" "$CUSTOM_SIM_READ_LEN" "$CUSTOM_SIM_INSERT" "$errf" "$CUSTOM_SIM_SCRIPT" "$seed" \
