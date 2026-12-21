@@ -1551,7 +1551,7 @@ trim_check_unit() {
     local id=$1 ds prefix mc fq1 fq2 args ubam="" ubam_dir="" rundir refined final n_ref n_fin
     ds=${id%%__*}; prefix=${id#*__}; mc=${prefix##*.mincov}; prefix=${prefix%.mincov*}
     sim_unit_inputs "$ds" "$prefix"
-    sim_unit_ubam "$ds" "$prefix" "$OUT/trim_check/runs"
+    sim_unit_ubam "$ds" "$prefix" "$OUT/trim_check/runs/mc$mc"   # per setting: two settings of a unit may run at once
     rundir="$OUT/trim_check/runs/$id"
     # shellcheck disable=SC2046
     run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" \
@@ -1634,7 +1634,7 @@ trim_span_unit() {
     local id=$1 ds prefix mc fq1 fq2 args ubam="" ubam_dir="" rundir refined final calldir m asis off
     ds=${id%%__*}; prefix=${id#*__}; mc=${prefix##*.mincov}; prefix=${prefix%.mincov*}
     sim_unit_inputs "$ds" "$prefix"
-    sim_unit_ubam "$ds" "$prefix" "$OUT/trim_span_test/runs"
+    sim_unit_ubam "$ds" "$prefix" "$OUT/trim_span_test/runs/mc$mc"   # per setting: both settings of a unit run at once
     rundir="$OUT/trim_span_test/runs/$id"
     # shellcheck disable=SC2046
     run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" \
