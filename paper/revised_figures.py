@@ -30,7 +30,7 @@ import pickle
 import sys
 
 import scoring_table as st
-from plot_common import THRESHOLDS, N_THRESHOLDS, _fmt_threshold
+from plot_common import THRESHOLDS, N_THRESHOLDS, _fmt_threshold, _lerp_to_black
 
 CACHE_VERSION = 2
 REC_IDX = st.REC_IDX
@@ -158,44 +158,14 @@ def _method_colors():
     return cm.tab10.colors[1], cm.tab10.colors[2]
 
 
-def _merge_close_labels(ax, labels, radius):
-    """Labels of one depth's SA points that sit within a marker's width of each other become one label
-    (mincov=0-2): their results are practically the same. labels: [(annotation, x, y, setting, group)].
-    Returns the labels to place; the others are hidden."""
-    k = 72.0 / ax.figure.dpi
-    pt = lambda x, y: tuple(v * k for v in ax.transData.transform((x, y)))
-    out, used = [], set()
-    for i, (ann, x, y, s, g) in enumerate(labels):
-        if i in used:
-            continue
-        members = [i]
-        for j in range(i + 1, len(labels)):          # grow the cluster: any member within 2 radii
-            if j in used or labels[j][4] != g:
-                continue
-            pj = pt(labels[j][1], labels[j][2])
-            if any(math.dist(pj, pt(labels[m][1], labels[m][2])) <= 2 * radius for m in members):
-                members.append(j)
-        used.update(members)
-        if len(members) > 1:
-            settings = sorted(labels[m][3] for m in members)
-            contiguous = settings == list(range(settings[0], settings[-1] + 1))
-            text = (f"mincov={settings[0]}\u2013{settings[-1]}" if contiguous
-                    else "mincov=" + ",".join(str(v) for v in settings))
-            ann.set_text(text)
-            ann.xy = (sum(labels[m][1] for m in members) / len(members),
-                      sum(labels[m][2] for m in members) / len(members))
-            for m in members[1:]:
-                labels[m][0].set_visible(False)
-        out.append((ann, ann.xy[0], ann.xy[1]))
-    return out
-
-
 def _place_labels(ax, labels, markers=(), radius=3.0, gap=4.0):
-    """Place each SA label (offset in points) close to its point: right of it, else left, at most about one
-    label height above or below. It must stay inside the axes and should not overlap a label already placed or
-    cover an SA marker (markers: [(x, y)] in data units, radius in points); it may cover the PP line (labels
-    are drawn above it, on a light background). A label moved from its default spot (right, just above) gets
-    a thin leader line to its point. labels: [(annotation, x, y)]."""
+    """Place each SA label (offset in points) as close to its point as it can go: right of it, else left,
+    within about one label height above or below; only where that is crowded, further out (up to about three
+    label heights, or a label width to the side). It must stay inside the axes and should not overlap a label
+    already placed or cover an SA marker (markers: [(x, y)] in data units, radius in points); it may cover
+    the PP line (labels are drawn above it, on a light background). Every label moved from its default spot
+    (right, just above) gets a thin grey leader line to its point, so each label stays tied to its own point
+    even in a crowd. labels: [(annotation, x, y)]."""
     from matplotlib.text import Text
     k = 72.0 / ax.figure.dpi
     renderer = ax.figure.canvas.get_renderer()
@@ -209,18 +179,22 @@ def _place_labels(ax, labels, markers=(), radius=3.0, gap=4.0):
         px, py = pt(x, y)
         ext = Text.get_window_extent(ann, renderer)          # the text itself, as drawn
         w, h = ext.width * k + 1.0, ext.height * k + 1.0
-        candidates = [(side, dy) for side in ("right", "left") for dy in (2.0, -h - 2.0, h + 2.0, -h / 2.0)]
+        near = [(side, 0.0, dy) for side in ("right", "left") for dy in (2.0, -h - 2.0, h + 2.0, -h / 2.0)]
+        far = [(side, dx, dy) for dy in (2 * h + 2.0, -2 * h - 2.0, 3 * h + 2.0, -3 * h - 2.0, 2.0, -h - 2.0)
+               for dx in (0.0, 0.6 * w) for side in ("right", "left") if (dx, dy) != (0.0, 2.0)
+               and (dx, dy) != (0.0, -h - 2.0)]
+        candidates = near + far
         best = None
-        for rank, (side, dy) in enumerate(candidates):
-            lx = px + gap if side == "right" else px - gap - w
+        for rank, (side, dx, dy) in enumerate(candidates):
+            lx = px + gap + dx if side == "right" else px - gap - dx - w
             box = (lx, py + dy, lx + w, py + dy + h)
             outside = box[0] < x0 or box[2] > x1 or box[1] < y0 or box[3] > y1
             hits = sum(overlaps(box, q) for q in placed) + sum(overlaps(box, q) for q in marker_boxes)
-            cost = 100 * outside + 10 * hits + rank
+            cost = 100 * outside + 10 * hits + rank / 10.0
             if best is None or cost < best[0]:
-                best = (cost, side, dy, box, rank)
-        _, side, dy, box, rank = best
-        ann.xyann = (gap, dy) if side == "right" else (-gap, dy)
+                best = (cost, side, dx, dy, box, rank)
+        _, side, dx, dy, box, rank = best
+        ann.xyann = (gap + dx, dy) if side == "right" else (-gap - dx, dy)
         ann.set_ha("left" if side == "right" else "right")
         ann.set_va("bottom")
         if ann.arrow_patch is not None:
@@ -236,6 +210,25 @@ def _error_ticks(ax):
     ax.yaxis.set_major_locator(FixedLocator(ticks))
     ax.yaxis.set_minor_locator(NullLocator())
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+
+
+def _threshold_colorbar(fig, pp_color):
+    """Colour bar for the PP threshold, below the legend: least stringent (no threshold, PP colour) at the
+    top to most stringent (black) at the bottom, as in the preprint figures."""
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+    colors = [_lerp_to_black(pp_color, 1 - t / (N_THRESHOLDS - 1)) for t in range(N_THRESHOLDS)]
+    cmap = ListedColormap(colors)                      # index t: t = 0 most stringent (black)
+    norm = BoundaryNorm(range(N_THRESHOLDS + 1), N_THRESHOLDS)
+    cax = fig.add_axes([0.862, 0.1, 0.016, 0.34])
+    cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=cax)   # bottom: t = 0 (black); top: no threshold
+    ticks = {"0": 0.0, "0.9": 0.9, "1-1e-5": 1 - 1e-5, "1-1e-10": 1 - 1e-10, "1-1e-15": 1 - 1e-15}
+    at = {name: min(range(N_THRESHOLDS), key=lambda i: abs(THRESHOLDS[i] - t)) for name, t in ticks.items()}
+    names = sorted(at, key=at.get)
+    cb.set_ticks([at[n] + 0.5 for n in names])
+    cb.set_ticklabels(names)                       # exact names (1 - 1e-15 prints as 1-9.99e-16 otherwise)
+    cb.ax.tick_params(labelsize=FS - 2)
+    cb.set_label("PP threshold", fontsize=FS - 1)
 
 
 def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
@@ -261,8 +254,10 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
             open_sa = len(depths) > 1 and i == 0    # SA has no line: the first depth's points are open
             xs = [p["cr"] for p in pm["PP"]]
             ys = [p[metric] for p in pm["PP"]]
-            ax.plot(xs, ys, color=pp_color, linestyle=ls, linewidth=1.3, marker=marker, markersize=PP_MS,
-                    markeredgewidth=0, zorder=3)
+            ax.plot(xs, ys, color=pp_color, linestyle=ls, linewidth=1.3, zorder=3)
+            # each threshold's point coloured from PP colour (no threshold) to black (most stringent)
+            ax.scatter(xs, ys, marker=marker, s=PP_MS ** 2, linewidths=0, zorder=4,
+                       c=[_lerp_to_black(pp_color, 1 - t / (N_THRESHOLDS - 1)) for t in range(len(xs))])
             r = pm["PP"][REC_IDX]
             ax.plot(r["cr"], r[metric], marker="o", markersize=REC_MS, markerfacecolor="none",
                     markeredgecolor="black", markeredgewidth=1.0, linestyle="none", zorder=6)
@@ -307,7 +302,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
     for col, ax in enumerate(axes):
         col_labels = labels.get(col, [])
         radius = math.sqrt(SA_SIZE) / 2.0 + 0.5            # SA marker, in points
-        _place_labels(ax, _merge_close_labels(ax, col_labels, radius),
+        _place_labels(ax, [(a, x, y) for a, x, y, _, _ in col_labels],
                       markers=[(x, y) for _, x, y, _, _ in col_labels], radius=radius)
 
     handles = [Line2D([], [], color="0.4", marker=LOOK[ds][1], linestyle="none", markersize=6,
@@ -318,8 +313,9 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog"):
     handles += [Line2D([], [], color="0.3", linestyle=LINESTYLES[i % len(LINESTYLES)], linewidth=1.5,
                        marker="o", markersize=5, markerfacecolor="white" if (len(depths) > 1 and i == 0) else "0.3",
                        markeredgecolor="0.3", label=f"{d}x") for i, d in enumerate(depths)]
-    fig.legend(handles=handles, loc="center left", bbox_to_anchor=(0.845, 0.5), fontsize=FS - 1,
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.845, 0.97), fontsize=FS - 1,
                frameon=False, handlelength=2.4)
+    _threshold_colorbar(fig, pp_color)
     fig.savefig(filename, bbox_inches="tight")
     plt.close(fig)
     print(f"wrote {filename}", file=sys.stderr)

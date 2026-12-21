@@ -133,9 +133,9 @@ def test_labels_stay_inside_close_and_apart():
     plt.close(fig)
 
 
-def test_close_sa_points_share_one_label_and_labels_avoid_markers():
-    """SA points of one depth within a marker's width share one label (mincov=0-2); a point of another depth
-    nearby keeps its own; no label covers an SA marker (in-memory Agg figure, nothing written)."""
+def test_crowded_sa_points_keep_their_own_labels():
+    """SA points of one depth almost on one spot each keep their own label, with leader lines, apart, inside
+    the axes and off every SA marker (in-memory Agg figure, nothing written)."""
     mpl = pytest.importorskip("matplotlib")
     mpl.use("Agg")
     import matplotlib.pyplot as plt
@@ -143,22 +143,37 @@ def test_close_sa_points_share_one_label_and_labels_avoid_markers():
     fig, ax = plt.subplots(figsize=(3.4, 3.2))
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1.05)
-    # depth 0: mincov 0, 1, 2 almost on one spot, mincov 3 apart; depth 1: one point just right of the cluster
-    pts = [(0.5, 0.5, 0, 0), (0.501, 0.501, 1, 0), (0.502, 0.499, 2, 0), (0.2, 0.8, 3, 0), (0.56, 0.5, 0, 1)]
-    labels = [(ax.annotate(f"mincov={s}", (x, y), xytext=(4, 2), textcoords="offset points", fontsize=5,
-                           arrowprops=dict(arrowstyle="-")), x, y, s, g) for x, y, s, g in pts]
+    pts = [(0.9, 0.95), (0.901, 0.951), (0.902, 0.949), (0.5, 0.5)]
+    labels = [(ax.annotate(f"mincov={i}", p, xytext=(4, 2), textcoords="offset points", fontsize=5,
+                           arrowprops=dict(arrowstyle="-")), *p) for i, p in enumerate(pts)]
     radius = 3.5
-    kept = rf._merge_close_labels(ax, labels, radius)
-    rf._place_labels(ax, kept, markers=[(x, y) for x, y, _, _ in pts], radius=radius)
+    rf._place_labels(ax, labels, markers=pts, radius=radius)
     fig.canvas.draw()
-    shown = [a for a, *_ in labels if a.get_visible()]
-    assert sorted(a.get_text() for a in shown) == ["mincov=0", "mincov=0\u20132", "mincov=3"]
     renderer = fig.canvas.get_renderer()
-    px_per_pt = fig.dpi / 72.0
-    for a in shown:
-        b = Text.get_window_extent(a, renderer)
-        for x, y, _, _ in pts:
+    inner = ax.get_window_extent()
+    boxes = [Text.get_window_extent(a, renderer) for a, _, _ in labels]
+    assert all(a.get_visible() for a, _, _ in labels)
+    assert sum(a.arrow_patch.get_visible() for a, _, _ in labels[:3]) >= 2   # the crowd is tied by leader lines
+    r = radius * fig.dpi / 72.0
+    for b in boxes:
+        assert b.x0 >= inner.x0 - 1 and b.x1 <= inner.x1 + 1 and b.y0 >= inner.y0 - 1 and b.y1 <= inner.y1 + 1
+        for x, y in pts:
             mx, my = ax.transData.transform((x, y))
-            r = radius * px_per_pt
             assert b.x1 <= mx - r or b.x0 >= mx + r or b.y1 <= my - r or b.y0 >= my + r
+    for i in range(len(boxes)):
+        for j in range(i + 1, len(boxes)):
+            assert not boxes[i].overlaps(boxes[j])
+    plt.close(fig)
+
+
+def test_threshold_colorbar_runs_from_no_threshold_to_most_stringent():
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    fig = plt.figure()
+    rf._threshold_colorbar(fig, (0.17, 0.63, 0.17))
+    cax = fig.axes[-1]
+    fig.canvas.draw()
+    ticks = sorted(zip(cax.get_yticks(), [t.get_text() for t in cax.get_yticklabels()]))
+    assert ticks[0][1] == "1-1e-15" and ticks[-1][1] == "0"          # bottom most stringent, top no threshold
     plt.close(fig)
