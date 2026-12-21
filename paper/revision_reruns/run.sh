@@ -27,6 +27,8 @@
 #   ont-subsample             ONT subsamples at ONT_SUB_DEPTHS: ARTIC pipeline, min depth 3 + pileup + MSA
 #   ont-mincov                the ONT subsamples at ARTIC minimum depths ONT_MINCOVS (1 2), SA only
 #   trim-check                re-run a sample of empty sim-mincov assemblies: A/C/G/T before/after viral-ngs's trimming
+#   trim-span-test            re-run the units where a stricter min_coverage gave more called sites: where the called
+#                             sites lie before trimming, and what viral-ngs's trimming step did (Q5)
 #   aligner-test              bwa vs minimap2 on simulated reads, mates as given and read 2 reverse-complemented:
 #                             mapped, proper pairs, same-strand pairs; and assemble_refbased with each (R1.21)
 #   paired-illumina-full      Illumina full depth of paired specimens (assemble_refbased, min_coverage 20) + pileup
@@ -1565,6 +1567,140 @@ trim_check_unit() {
     if [ -n "$ubam_dir" ]; then cleanup_rundirs "$ubam_dir"; fi
 }
 
+# trim-span-test (analysis_requests.md Q5): the units of mincov_check.tsv where a stricter min_coverage gave more
+# called sites (sim_custom, sim_gs). Each is re-run at both settings of every increasing step, run folder kept until
+# measured. From refined.fasta (before viral-ngs's final trimming step) and the final assembly, per unit and setting:
+# called sites, first/last called position, span, ambiguous fraction within the span, the most called sites in any
+# 50-base window, final length and called sites. Then the trimming command of the run itself
+# (fasta-trim-terminal-ambigs.pl, from the task's command file) is run again on refined.fasta in the task's image,
+# as is and with --maxfrac 1.0 (that rule off): if the sequence survives with the rule off, --maxfrac dropped it.
+# Output: trim_span_test.tsv under OUT; run folders removed unless KEEP_RUN_DIRS=1.
+trim_span_units() {
+    "$PYTHON" - "$OUT/mincov_check.tsv" <<'PY'
+import csv, sys
+for r in csv.DictReader(open(sys.argv[1]), delimiter="\t"):
+    if r["dataset"] not in ("sim_custom", "sim_gs"):
+        continue
+    c = {k: r.get(f"called_mc{k}", "") for k in (1, 2, 3)}
+    keep = set()
+    for k in (1, 2):
+        if c[k] != "" and c[k + 1] != "" and int(c[k + 1]) > int(c[k]):
+            keep |= {k, k + 1}
+    for k in sorted(keep):
+        print(f"{r['dataset']}__{r['prefix']}.mincov{k}")
+PY
+}
+
+# trim_span_measure REFINED FINAL: tab-separated measures (see the stage's header)
+trim_span_measure() {
+    "$PYTHON" - "$1" "$2" <<'PY'
+import sys
+def seq(p):
+    try:
+        return "".join(l.strip() for l in open(p) if not l.startswith(">"))
+    except FileNotFoundError:
+        return ""
+ref, fin = seq(sys.argv[1]), seq(sys.argv[2])
+called = [i for i, b in enumerate(ref) if b in "ACGTacgt"]
+if called:
+    first, last = called[0] + 1, called[-1] + 1
+    span = last - first + 1
+    amb = 1 - len(called) / span
+    is_c = [1 if b in "ACGTacgt" else 0 for b in ref]
+    w = sum(is_c[:50]); best = w
+    for i in range(50, len(is_c)):
+        w += is_c[i] - is_c[i - 50]; best = max(best, w)
+else:
+    first = last = span = best = 0; amb = 1.0
+fc = sum(b in "ACGTacgt" for b in fin)
+print("\t".join(map(str, [len(ref), len(called), first, last, span, f"{amb:.3f}", best, len(fin), fc])), end="")
+PY
+}
+
+# trim_span_retrim CALL_DIR MAXFRAC: A/C/G/T after re-running the task's own trimming command on refined.fasta in the
+# task's image, with --maxfrac set to MAXFRAC ("" = as run); "NA" if the command or image cannot be found
+trim_span_retrim() {
+    local calldir=$1 mf=$2 img cmd out
+    img=$(grep -ho 'docker image :: tag: "[^"]*"' "$calldir"/*.log 2>/dev/null | sed -n '1s/.*tag: "\(.*\)"/\1/p')
+    cmd=$(grep -ho 'fasta-trim-terminal-ambigs.pl[^|>;&]*' "$calldir/command" 2>/dev/null | sed -n 1p)
+    if [ -z "$img" ] || [ -z "$cmd" ]; then echo NA; return; fi
+    [ -n "$mf" ] && cmd=$(echo "$cmd" | sed -E "s/--maxfrac[ =][0-9.]+/--maxfrac $mf/")
+    out=$(docker run --rm -v "$calldir:/mnt/miniwdl_task_container" -w /mnt/miniwdl_task_container/work "$img" \
+          bash -c "$cmd" 2>/dev/null) || { echo NA; return; }
+    printf '%s\n' "$out" | grep -v '^>' | tr -cd 'ACGTacgt' | wc -c | tr -d ' '
+}
+
+trim_span_unit() {
+    local id=$1 ds prefix mc fq1 fq2 args ubam="" ubam_dir="" rundir refined final calldir m asis off
+    ds=${id%%__*}; prefix=${id#*__}; mc=${prefix##*.mincov}; prefix=${prefix%.mincov*}
+    sim_unit_inputs "$ds" "$prefix"
+    sim_unit_ubam "$ds" "$prefix" "$OUT/trim_span_test/runs"
+    rundir="$OUT/trim_span_test/runs/$id"
+    # shellcheck disable=SC2046
+    run_miniwdl "$rundir" "$WDL_DIR/assemble_refbased.wdl" \
+        reads_unmapped_bams="$ubam" reference_fasta="$REF_FASTA" $(with_min_coverage "$args" "$mc")
+    refined=$(find "$rundir" -name refined.fasta | sed -n 1p)
+    [ -n "$refined" ] || die "no refined.fasta under $rundir"
+    final=$(one_file "$rundir/out/assembly_fasta" "*.fasta")
+    calldir=$(dirname "$(dirname "$refined")")
+    m=$(trim_span_measure "$refined" "$final")
+    asis=$(trim_span_retrim "$calldir" ""); off=$(trim_span_retrim "$calldir" 1.0)
+    echo "min_coverage $mc: length, called, first, last, span, ambiguous in span, best 50-window, final length, final called = $(echo "$m" | tr '\t' ' '); re-trim as run $asis, with --maxfrac 1.0 $off"
+    mkdir -p "$OUT/trim_span_test/results"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$ds" "$prefix" "$mc" "$m" "$asis" "$off" >"$OUT/trim_span_test/results/$id.tsv"
+    cleanup_rundirs "$rundir"
+    if [ -n "$ubam_dir" ]; then cleanup_rundirs "$ubam_dir"; fi
+}
+
+stage_trim_span_test() {
+    local rc=0 t
+    [ -s "$OUT/mincov_check.tsv" ] || die "no $OUT/mincov_check.tsv: run mincov-check first"
+    run_units trim-span-test trim_span_unit < <(trim_span_units) || rc=$?
+    t=$(printf '\t')
+    {
+        printf 'dataset\tprefix\tmin_coverage\tlength\tcalled\tfirst_called\tlast_called\tspan\tambig_frac_in_span'
+        printf '\tmax_called_in_50\tlen_after_trim\tcalled_after_trim\tretrim_as_run\tretrim_maxfrac_off\n'
+        cat "$OUT"/trim_span_test/results/*.tsv 2>/dev/null || true
+    } >"$OUT/trim_span_test.tsv"
+    "$PYTHON" - "$OUT/trim_span_test.tsv" <<'PY'
+import csv, sys
+from collections import defaultdict
+u = defaultdict(dict)
+for r in csv.DictReader(open(sys.argv[1]), delimiter="\t"):
+    u[(r["dataset"], r["prefix"])][int(r["min_coverage"])] = r
+summ = defaultdict(lambda: defaultdict(int))
+for (ds, p), d in sorted(u.items()):
+    for k in (1, 2):
+        if k not in d or k + 1 not in d:
+            continue
+        lo, hi = d[k], d[k + 1]
+        if int(hi["called_after_trim"]) <= int(lo["called_after_trim"]):
+            continue
+        s = summ[ds]; s["steps"] += 1
+        # before trimming the stricter setting should never call more sites
+        if int(hi["called"]) <= int(lo["called"]):
+            s["monotone before trimming"] += 1
+        if lo["called_after_trim"] == "0":
+            s["empty at the lower setting"] += 1
+            if float(lo["ambig_frac_in_span"]) > 0.9 and float(hi["ambig_frac_in_span"]) <= 0.9:
+                s["ambiguous in span >0.9 at lower, <=0.9 at higher"] += 1
+            if lo["retrim_maxfrac_off"] not in ("NA", "0"):
+                s["kept at the lower setting with --maxfrac off"] += 1
+            if lo["retrim_as_run"] == "0":
+                s["re-trim as run reproduces the empty result"] += 1
+        else:
+            s["lower setting not empty"] += 1
+            if int(hi["len_after_trim"]) > int(lo["len_after_trim"]):
+                s["  of these, trimmed sequence longer at the higher setting"] += 1
+for ds, s in summ.items():
+    print(f"{ds}: {s.pop('steps')} increasing steps")
+    for k, v in s.items():
+        print(f"   {k}: {v}")
+PY
+    echo "  $OUT/trim_span_test.tsv"
+    return "$rc"
+}
+
 # aligner-test (R1.21): why the custom simulation is aligned with bwa. The custom simulator writes read 2 from the
 # same strand as read 1 (forward-forward pairs), and viral-ngs keeps only reads mapped in a proper pair
 # (viral-pipelines issue #509). For a seeded sample of genomes, at ALIGNER_TEST_DEPTHS, for the custom simulation
@@ -2294,7 +2430,7 @@ stage_preflight() {
 
 main() {
     local stage=${1:-}
-    [ -n "$stage" ] || { sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+    [ -n "$stage" ] || { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
     shift
     require OUT
     mkdir -p "$OUT" "$STATE" "$LOGS"
@@ -2324,6 +2460,8 @@ main() {
                           run_units ont-download ont_download_unit < <(ont_labels) ;;
         ont-full)         require ONT_SHEET REF_FASTA REF_MSA PRIMER_DIR
                           run_units ont-full ont_full_unit < <(ont_full_units) ;;
+        trim-span-test)   require REF_FASTA WDL_DIR
+                          stage_trim_span_test ;;
         aligner-test)     require SIM_GENOMES SIM_ORIG REF_FASTA WDL_DIR
                           stage_aligner_test ;;
         trim-check)       require REF_FASTA WDL_DIR
