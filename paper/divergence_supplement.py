@@ -36,7 +36,8 @@ def read_fasta(path):
 
 
 def divergence(call_file, ref):
-    """{run: (sites differing from the reference, sites)} from the full-depth rows (labels without _sub)."""
+    """{run: (sites differing from the reference, sites)} from the full-depth rows (labels <run>_full, or a
+    bare <run>; subsample rows <run>_sub<depth> are skipped)."""
     out = defaultdict(lambda: [0, 0])
     with open(call_file) as fh:
         for r in csv.DictReader(fh):
@@ -45,7 +46,8 @@ def divergence(call_file, ref):
             pos = int(r["pos"])
             if pos > len(ref):
                 continue
-            d = out[r["sample"]]
+            run = r["sample"][:-len("_full")] if r["sample"].endswith("_full") else r["sample"]
+            d = out[run]
             d[1] += 1
             d[0] += r["GT"] != ref[pos - 1]
     return {k: tuple(v) for k, v in out.items()}
@@ -71,13 +73,18 @@ def accuracy_differences(scoring_file, ds, sa_method):
 def build(root, ref_fasta, scoring_file):
     ref = read_fasta(ref_fasta)
     points, samples = [], []
-    for ds, folder, _, sa_method in DATASETS:
+    for ds, folder, label, sa_method in DATASETS:
         div = divergence(os.path.join(root, folder, CALLS), ref)
         for run, (n_diff, n_sites) in sorted(div.items()):
             samples.append([ds, run, n_diff, n_sites])
-        for run, depth, sa, pp in accuracy_differences(scoring_file, ds, sa_method):
+        diffs = accuracy_differences(scoring_file, ds, sa_method)
+        unmatched = sorted({run for run, *_ in diffs if run not in div})
+        for run, depth, sa, pp in diffs:
             if run in div:
                 points.append([ds, run, depth, div[run][0], sa, pp, pp - sa])
+        if unmatched:   # say so rather than leave a panel silently empty
+            print(f"{label}: {len(unmatched)} runs with scores but no full-depth rows, e.g. {unmatched[:3]}",
+                  file=sys.stderr)
     return points, samples
 
 

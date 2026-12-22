@@ -16,14 +16,14 @@ def _setup(tmp_path):
     (root / "real_ont").mkdir()
     ref = tmp_path / "ref.fa"
     ref.write_text(">ref\nACGTACGTAC\n")
-    # Illumina run R1 differs from the reference at 2 of 4 full-depth sites; subsample rows are ignored
+    # full-depth rows are labelled <run>_full in the real call files. Illumina run R1 differs from the reference at 2 of 4 full-depth sites; subsample rows are ignored
     (root / "real_current" / ds.CALLS).write_text(HEADER + "".join(
         f"{s},{p},5,{g},{g},{g},{g},{g},0,0,0\n" for s, p, g in [
-            ("R1", 1, "A"), ("R1", 2, "T"), ("R1", 3, "G"), ("R1", 4, "C"), ("R1_sub1", 2, "A"),
-            ("R2", 1, "A"), ("R2", 5, "N")]))
+            ("R1_full", 1, "A"), ("R1_full", 2, "T"), ("R1_full", 3, "G"), ("R1_full", 4, "C"),
+            ("R1_sub1", 2, "A"), ("R2_full", 1, "A"), ("R2_full", 5, "N")]))
     # ONT run O1 identical to the reference at its sites
     (root / "real_ont" / ds.CALLS).write_text(HEADER + "".join(
-        f"{s},{p},5,{g},{g},{g},{g},{g},0,0,0\n" for s, p, g in [("O1", 1, "A"), ("O1", 2, "C")]))
+        f"{s},{p},5,{g},{g},{g},{g},{g},0,0,0\n" for s, p, g in [("O1", 1, "A"), ("O1", 2, "C")]))   # bare label
     scoring = tmp_path / "scoring_units.tsv"
     rows = [
         ("real", "1", "R1_sub1", "SA min_coverage 3", "ok", "0.999"),
