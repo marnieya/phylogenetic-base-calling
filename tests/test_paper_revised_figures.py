@@ -85,8 +85,8 @@ def test_main_without_drawing(tmp_path, monkeypatch):
                         drawn.append((os.path.basename(filename), [p[0] for p in panels], depths, metric, grouped)))
     rf.main(["--root", str(root), "--out", str(out)])
     names = [d[0] for d in drawn]
-    assert names == [f"revised_{f}_{m}_1v5.pdf" for f in ("real", "sim") for m in ("acc", "err_called", "err_genome")]
-    assert drawn[0][1] == ["real", "ont"] and drawn[3][1] == ["sim_art"]   # no GENOMICON-Seq file in this OUT
+    assert names == ["revised_real_acc_1v5.pdf", "revised_sim_acc_1v5.pdf"]   # the main figures only
+    assert drawn[0][1] == ["real", "ont"] and drawn[1][1] == ["sim_art"]   # no GENOMICON-Seq file in this OUT
     lines = list(csv.DictReader(open(out / "revised_figures_coords_1v5.csv")))
     ont_sa1 = [r for r in lines if r["dataset"] == "ont" and r["depth"] == "5" and r["method"] == "SA"
                and r["setting_or_threshold"] == "1"][0]
@@ -99,7 +99,7 @@ def test_main_without_drawing(tmp_path, monkeypatch):
     # every depth in one line style: separate *_all files, the 1v5 ones untouched
     drawn.clear()
     rf.main(["--root", str(root), "--out", str(out), "--depths", "all"])
-    assert [d[0] for d in drawn][:3] == [f"revised_real_{m}_all.pdf" for m in ("acc", "err_called", "err_genome")]
+    assert [d[0] for d in drawn] == ["revised_real_err_called_all.pdf", "revised_sim_err_called_all.pdf"]
     assert drawn[0][2] == st.DEPTHS and drawn[0][4] is True
     assert (out / "revised_figures_coords_all.csv").exists() and (out / "revised_figures_coords_1v5.csv").exists()
 

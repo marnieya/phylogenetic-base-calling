@@ -269,7 +269,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
         else:
             ax.tick_params(labelleft=False)
         ax_at[(row, col)] = ax
-    used, settings_seen, labels = [], set(), {}
+    used, settings_seen, labels, curve_labels = [], set(), {}, {}
     for k, (ds, settings, means, cell_depths, title, row, col, group) in enumerate(cells):
         ax = ax_at[(row, col)]
         used.append(ax)
@@ -284,6 +284,14 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
             # small filled circles, coloured from PP colour (no threshold) to black (most stringent)
             ax.scatter(xs, ys, marker="o", s=PP_MS ** 2, linewidths=0, zorder=4,
                        c=[_lerp_to_black(pp_color, 1 - t / (N_THRESHOLDS - 1)) for t in range(len(xs))])
+            if len(cell_depths) > 1:   # name the depth at the PP curve's no-threshold end
+                ann = ax.annotate(f"{d}x", (xs[-1], ys[-1]), xytext=(4, 2), textcoords="offset points",
+                                  fontsize=FS - 1.5, color=_lerp_to_black(pp_color, 0.3), zorder=9,
+                                  bbox=dict(boxstyle="square,pad=0.1", facecolor="white", edgecolor="none",
+                                            alpha=0.75),
+                                  arrowprops=dict(arrowstyle="-", color="0.5", linewidth=0.4, shrinkA=0,
+                                                  shrinkB=2))
+                curve_labels.setdefault(k, (ax, [], []))[1].append((ann, xs[-1], ys[-1]))
             r = pm["PP"][REC_IDX]   # the ring sits around the recommended threshold's own point
             ax.plot(r["cr"], r[metric], marker="o", markersize=REC_MS, markerfacecolor="none",
                     markeredgecolor="black", markeredgewidth=1.0, linestyle="none", zorder=6)
@@ -291,7 +299,17 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
             if len(sa_pts) > 1:   # SA's settings joined in order, in the depth's line style
                 ax.plot([m["cr"] for _, m in sa_pts], [m[metric] for _, m in sa_pts], color=sa_color,
                         linestyle=ls, linewidth=1.1, zorder=5)
+            if len(cell_depths) > 1 and sa_pts:   # and at SA's strictest setting (its low call-rate end)
+                m_end = sa_pts[-1][1]
+                ann = ax.annotate(f"{d}x", (m_end["cr"], m_end[metric]), xytext=(4, 2), textcoords="offset points",
+                                  fontsize=FS - 1.5, color=_lerp_to_black(sa_color, 0.3), zorder=9,
+                                  bbox=dict(boxstyle="square,pad=0.1", facecolor="white", edgecolor="none",
+                                            alpha=0.75),
+                                  arrowprops=dict(arrowstyle="-", color="0.5", linewidth=0.4, shrinkA=0,
+                                                  shrinkB=3))
+                curve_labels.setdefault(k, (ax, [], []))[1].append((ann, m_end["cr"], m_end[metric]))
             for s_, m in sa_pts:
+                curve_labels.setdefault(k, (ax, [], []))[2].append((m["cr"], m[metric]))
                 settings_seen.add(s_)
                 ax.scatter(m["cr"], m[metric], marker=SA_MARKERS[s_], s=SA_SIZE, facecolor=sa_color,
                            edgecolor="black", linewidth=0.5, zorder=7)
@@ -335,6 +353,8 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
         fig.subplots_adjust(left=0.09, right=0.84, top=0.88, bottom=0.15)
     for ax, lab in labels.values():
         _place_labels(ax, lab, markers=[(x, y) for _, x, y in lab], radius=math.sqrt(SA_SIZE) / 2.0 + 0.5)
+    for ax, lab, sa_marks in curve_labels.values():   # depth labels: inside the axes, apart, off the SA markers
+        _place_labels(ax, lab, markers=sa_marks, radius=math.sqrt(SA_SIZE) / 2.0 + 0.5)
 
     handles = [Line2D([], [], color=sa_color, marker=SA_MARKERS[s_], markeredgecolor="black", markeredgewidth=0.5,
                       linestyle="none", markersize=6, label=f"SA, mincov={s_}") for s_ in sorted(settings_seen)]
@@ -383,6 +403,9 @@ def main(argv=None):
     ap.add_argument("--rebuild", action="store_true")
     ap.add_argument("--err-scale", choices=["symlog", "linear"], default="symlog")
     ap.add_argument("--sa-labels", action="store_true", help="also write mincov=k next to each SA point")
+    ap.add_argument("--metrics", nargs="+", choices=["acc", "err_called", "err_genome"], default=None,
+                    help="figures to draw (default: acc for 1v5, the main figures; err_called for all, the "
+                         "supplement)")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     keys = [k for _, ks in FIGURES for k in ks]
@@ -395,7 +418,7 @@ def main(argv=None):
         panels = build_panels(data, ks, depths)
         if not panels:
             continue
-        for metric in ("acc", "err_called", "err_genome"):
+        for metric in (a.metrics or (["err_called"] if grouped else ["acc"])):
             draw_figure(panels, depths, metric, os.path.join(a.out, f"revised_{fig_name}_{metric}_{tag}.pdf"),
                         a.err_scale, grouped, a.sa_labels)
         captions.append(f"revised_{fig_name}_*_{tag}.pdf\n"
