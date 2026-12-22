@@ -167,14 +167,29 @@ def _method_colors():
     return cm.tab10.colors[1], cm.tab10.colors[2]
 
 
-def _place_labels(ax, labels, markers=(), radius=3.0, gap=4.0):
+def _line_hits(box, polylines, step=1.5):
+    """Whether any of the polylines ([[(x, y)] in points]) passes through box (x0, y0, x1, y1)."""
+    for pts in polylines:
+        for (ax_, ay), (bx, by) in zip(pts, pts[1:]):
+            if max(ax_, bx) < box[0] or min(ax_, bx) > box[2] or max(ay, by) < box[1] or min(ay, by) > box[3]:
+                continue
+            n = max(1, int(math.hypot(bx - ax_, by - ay) / step))
+            for i in range(n + 1):
+                x, y = ax_ + (bx - ax_) * i / n, ay + (by - ay) * i / n
+                if box[0] <= x <= box[2] and box[1] <= y <= box[3]:
+                    return True
+    return False
+
+
+def _place_labels(ax, labels, markers=(), radius=3.0, gap=4.0, lines=()):
     """Place each SA label (offset in points) as close to its point as it can go: right of it, else left,
     within about one label height above or below; only where that is crowded, further out (up to about three
     label heights, or a label width to the side). It must stay inside the axes and should not overlap a label
     already placed or cover an SA marker (markers: [(x, y)] in data units, radius in points); it may cover
-    the PP line (labels are drawn above it, on a light background). Every label moved from its default spot
-    (right, just above) gets a thin grey leader line to its point, so each label stays tied to its own point
-    even in a crowd. labels: [(annotation, x, y)]."""
+    the PP line (labels are drawn above it, on a light background) unless lines ([(xs, ys)] in data units)
+    are given: then it keeps off those curves too, going further out if it must. Every label moved from its
+    default spot (right, just above) gets a thin grey leader line to its point, so each label stays tied to
+    its own point even in a crowd. labels: [(annotation, x, y)]."""
     from matplotlib.text import Text
     k = 72.0 / ax.figure.dpi
     renderer = ax.figure.canvas.get_renderer()
@@ -182,6 +197,7 @@ def _place_labels(ax, labels, markers=(), radius=3.0, gap=4.0):
     x0, y0, x1, y1 = bb.x0 * k, bb.y0 * k, bb.x1 * k, bb.y1 * k
     pt = lambda x, y: tuple(v * k for v in ax.transData.transform((x, y)))
     marker_boxes = [(mx - radius, my - radius, mx + radius, my + radius) for mx, my in (pt(*m) for m in markers)]
+    polylines = [[pt(x, y) for x, y in zip(xs, ys)] for xs, ys in lines]
     overlaps = lambda a, b: not (a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3])
     placed = []
     for ann, x, y in sorted(labels, key=lambda t: pt(t[1], t[2])[1]):
@@ -192,14 +208,17 @@ def _place_labels(ax, labels, markers=(), radius=3.0, gap=4.0):
         far = [(side, dx, dy) for dy in (2 * h + 2.0, -2 * h - 2.0, 3 * h + 2.0, -3 * h - 2.0, 2.0, -h - 2.0)
                for dx in (0.0, 0.6 * w) for side in ("right", "left") if (dx, dy) != (0.0, 2.0)
                and (dx, dy) != (0.0, -h - 2.0)]
-        candidates = near + far
+        farther = ([(side, dx, dy) for dy in (5 * h, -5 * h, 7 * h, -7 * h) for dx in (0.0, 0.6 * w, 1.5 * w)
+                    for side in ("right", "left")] if polylines else [])
+        candidates = near + far + farther
         best = None
         for rank, (side, dx, dy) in enumerate(candidates):
             lx = px + gap + dx if side == "right" else px - gap - dx - w
             box = (lx, py + dy, lx + w, py + dy + h)
             outside = box[0] < x0 or box[2] > x1 or box[1] < y0 or box[3] > y1
             hits = sum(overlaps(box, q) for q in placed) + sum(overlaps(box, q) for q in marker_boxes)
-            cost = 100 * outside + 10 * hits + rank / 10.0
+            on_line = bool(polylines) and _line_hits(box, polylines)
+            cost = 100 * outside + 10 * hits + 10 * on_line + rank / 10.0
             if best is None or cost < best[0]:
                 best = (cost, side, dx, dy, box, rank)
         _, side, dx, dy, box, rank = best
@@ -278,7 +297,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
         else:
             ax.tick_params(labelleft=False)
         ax_at[(row, col)] = ax
-    used, settings_seen, labels, curve_labels = [], set(), {}, {}
+    used, settings_seen, labels, curve_labels, curves = [], set(), {}, {}, {}
     for k, (ds, settings, means, cell_depths, title, row, col, group) in enumerate(cells):
         ax = ax_at[(row, col)]
         used.append(ax)
@@ -290,6 +309,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
             xs = [p["cr"] for p in pm["PP"]]
             ys = [p[metric] for p in pm["PP"]]
             ax.plot(xs, ys, color=pp_color, linestyle=ls, linewidth=1.3, zorder=3)
+            curves.setdefault(k, []).append((xs, ys))
             # small filled circles, coloured from PP colour (no threshold) to black (most stringent)
             ax.scatter(xs, ys, marker="o", s=PP_MS ** 2, linewidths=0, zorder=4,
                        c=[_lerp_to_black(pp_color, 1 - t / (N_THRESHOLDS - 1)) for t in range(len(xs))])
@@ -309,6 +329,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
             if len(sa_pts) > 1:   # SA's settings joined in order, in the depth's line style
                 ax.plot([m["cr"] for _, m in sa_pts], [m[metric] for _, m in sa_pts], color=sa_color,
                         linestyle=ls, linewidth=1.1, zorder=5)
+                curves.setdefault(k, []).append(([m["cr"] for _, m in sa_pts], [m[metric] for _, m in sa_pts]))
             if len(cell_depths) > 1 and sa_pts:   # and near the middle of the SA curve
                 lx, ly = _mid_point([m["cr"] for _, m in sa_pts], [m[metric] for _, m in sa_pts])
                 ann = ax.annotate(f"{d}x", (lx, ly), xytext=(4, 2), textcoords="offset points",
@@ -362,10 +383,11 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
         fig.subplots_adjust(left=0.12, right=0.84, top=0.96, bottom=0.05)
     else:
         fig.subplots_adjust(left=0.09, right=0.84, top=0.88, bottom=0.15)
-    for ax, lab in labels.values():
-        _place_labels(ax, lab, markers=[(x, y) for _, x, y in lab], radius=math.sqrt(SA_SIZE) / 2.0 + 0.5)
-    for ax, lab, sa_marks in curve_labels.values():   # depth labels: inside the axes, apart, off the SA markers
-        _place_labels(ax, lab, markers=sa_marks, radius=math.sqrt(SA_SIZE) / 2.0 + 0.5)
+    for k, (ax, lab) in labels.items():
+        _place_labels(ax, lab, markers=[(x, y) for _, x, y in lab], radius=math.sqrt(SA_SIZE) / 2.0 + 0.5,
+                      lines=curves.get(k, ()))
+    for k, (ax, lab, sa_marks) in curve_labels.items():   # depth labels: inside the axes, apart, off the curves
+        _place_labels(ax, lab, markers=sa_marks, radius=math.sqrt(SA_SIZE) / 2.0 + 0.5, lines=curves.get(k, ()))
 
     handles = [Line2D([], [], color=sa_color, marker=SA_MARKERS[s_], markeredgecolor="black", markeredgewidth=0.5,
                       linestyle="none", markersize=6, label=f"SA, mincov={s_}") for s_ in sorted(settings_seen)]

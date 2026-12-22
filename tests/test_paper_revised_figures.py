@@ -251,3 +251,37 @@ def test_depth_labels_mid_curve_and_short_error_label(tmp_path, monkeypatch):
     rf.draw_figure(rf.build_panels(data, ["real", "ont"], ["1", "5"]), ["1", "5"], "acc", str(out / "b.pdf"))
     texts = [t.get_text() for a in figs[1].axes for t in a.texts]
     assert "1x" in texts and "5x" in texts
+
+
+def test_labels_keep_off_the_curves():
+    """Labels anchored on curves end up beside them, not on top of them."""
+    pytest.importorskip("matplotlib")
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.text import Text
+    fig, ax = plt.subplots(figsize=(3.4, 3.2))
+    curves = [([0.1, 0.3, 0.5, 0.7, 0.9], [0.1, 0.3, 0.5, 0.7, 0.9]),
+              ([0.1, 0.3, 0.5, 0.7, 0.9], [0.2, 0.35, 0.5, 0.65, 0.8])]
+    for xs, ys in curves:
+        ax.plot(xs, ys)
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    fig.canvas.draw()
+    labs = [(ax.annotate(t, (0.5, 0.5), xytext=(4, 2), textcoords="offset points", fontsize=7,
+                         arrowprops=dict(arrowstyle="-")), 0.5, 0.5) for t in ("1x", "5x")]
+    rf._place_labels(ax, labs, lines=curves)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    k = 72.0 / fig.dpi
+    pts = [[tuple(v * k for v in ax.transData.transform(p)) for p in zip(xs, ys)] for xs, ys in curves]
+    boxes = []
+    for ann, _, _ in labs:
+        e = Text.get_window_extent(ann, renderer)
+        box = (e.x0 * k, e.y0 * k, e.x1 * k, e.y1 * k)
+        assert not rf._line_hits(box, pts), ann.get_text()
+        assert ann.arrow_patch.get_visible()          # moved off its point, so it has a leader line
+        boxes.append(box)
+    a, b = boxes
+    assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+    plt.close(fig)
