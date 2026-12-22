@@ -80,7 +80,8 @@ def test_means_leave_out_empty_sa_settings(tmp_path):
 def test_main_without_drawing(tmp_path, monkeypatch):
     root, out = _root(tmp_path), tmp_path / "figs"
     drawn = []
-    monkeypatch.setattr(rf, "draw_figure", lambda panels, depths, metric, filename, err_scale, one_style=False:
+    monkeypatch.setattr(rf, "draw_figure", lambda panels, depths, metric, filename, err_scale, one_style=False,
+                        sa_labels=False:
                         drawn.append((os.path.basename(filename), [p[0] for p in panels], depths, metric, one_style)))
     rf.main(["--root", str(root), "--out", str(out)])
     names = [d[0] for d in drawn]
@@ -183,3 +184,53 @@ def test_threshold_colorbar_runs_from_no_threshold_to_most_stringent():
     ticks = sorted(zip(cax.get_yticks(), [t.get_text() for t in cax.get_yticklabels()]))
     assert ticks[0][1] == "1-1e-15" and ticks[-1][1] == "0"          # bottom most stringent, top no threshold
     plt.close(fig)
+
+
+def test_all_layout_depth_pairs():
+    """--depths all: each depth is a pair of panels (Illumina left of ONT), 0.8/1/3x in the top row and
+    5/10/20x below; the pair is one group (shared axes)."""
+    panels = [("real", [0, 1, 2, 3], {}), ("ont", [1, 2, 3], {})]
+    cells, nrows, ncols = rf._cells(panels, list(rf.st.DEPTHS), one_style=True)
+    assert (nrows, ncols) == (2, 6)
+    where = {(c[0], c[3][0]): (c[5], c[6], c[7]) for c in cells}
+    assert where[("real", "0.8")] == (0, 0, 0) and where[("ont", "0.8")] == (0, 1, 0)
+    assert where[("real", "3")] == (0, 4, 2) and where[("ont", "3")] == (0, 5, 2)
+    assert where[("real", "5")] == (1, 0, 3) and where[("ont", "20")] == (1, 5, 5)
+    assert cells[1][4] == "Long reads (ONT), 0.8x"
+    cells, nrows, ncols = rf._cells(panels, ["1", "5"], one_style=False)
+    assert (nrows, ncols) == (1, 2) and cells[1][3] == ["1", "5"] and {c[7] for c in cells} == {0}
+
+
+def test_draw_both_layouts(tmp_path):
+    """Smoke test: both layouts draw (with and without SA text labels) from the synthetic OUT."""
+    pytest.importorskip("matplotlib")
+    root, out = _root(tmp_path), tmp_path / "figs"
+    out.mkdir()
+    data = rf.load_data(str(root), str(out), ["real", "ont"], False)
+    for depths, one_style in ((["1", "5"], False), (list(rf.st.DEPTHS), True)):
+        panels = rf.build_panels(data, ["real", "ont"], depths)
+        for labels in (False, True):
+            f = out / f"t_{one_style}_{labels}.pdf"
+            rf.draw_figure(panels, depths, "acc", str(f), one_style=one_style, sa_labels=labels)
+            assert f.stat().st_size > 0
+    rf.draw_figure(panels, list(rf.st.DEPTHS), "err_called", str(out / "t_err.pdf"), one_style=True)
+
+
+def test_axes_shared_only_within_a_depth(tmp_path, monkeypatch):
+    """In *_all, the two panels of one depth share their axes; panels of different depths do not."""
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    root, out = _root(tmp_path), tmp_path / "figs"
+    out.mkdir()
+    data = rf.load_data(str(root), str(out), ["real", "ont"], False)
+    depths = list(rf.st.DEPTHS)
+    panels = rf.build_panels(data, ["real", "ont"], depths)
+    figs = []
+    monkeypatch.setattr(plt, "close", lambda fig: figs.append(fig))
+    rf.draw_figure(panels, depths, "acc", str(out / "t.pdf"), one_style=True)
+    axes = [a for a in figs[0].axes if a.get_title()]
+    by_title = {a.get_title(): a for a in axes}
+    ill1, ont1 = by_title["Short reads (Illumina), 1x"], by_title["Long reads (ONT), 1x"]
+    ill5 = by_title["Short reads (Illumina), 5x"]
+    assert ill1.get_shared_y_axes().joined(ill1, ont1)
+    assert not ill1.get_shared_y_axes().joined(ill1, ill5)
