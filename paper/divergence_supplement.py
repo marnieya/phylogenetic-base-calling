@@ -5,8 +5,7 @@ x: the sample's divergence from the reference, i.e. the sites where its full-dep
    truth) differs from Wuhan-Hu-1, counted over the full-depth call file's sites.
 y: accuracy (correct / called) of PP at the recommended threshold 1 - 1e-5 minus that of SA at the paper's
    setting (Illumina: viral-ngs min_coverage 3; ONT: ARTIC minimum depth 3), per subsample.
-One panel per dataset (Illumina, ONT); one line per subsample depth, joining the samples in order of
-divergence. Subsamples whose SA assembly has no called base have no SA accuracy and are left out.
+One panel per dataset (Illumina, ONT); one point per subsample, coloured by depth. Subsamples whose SA assembly has no called base have no SA accuracy and are left out.
 
 Reads the MLE call files of real_current and real_ont (full-depth rows), the reference FASTA and
 scoring_units.tsv (paper/scoring_table.py). Writes divergence_vs_accuracy.csv, divergence_by_sample.csv and
@@ -98,11 +97,11 @@ def draw(points, filename):
     colors = {d: cm.viridis(i / (len(DEPTHS) - 1)) for i, d in enumerate(DEPTHS)}
     for ax, (ds, _, label, _) in zip(axes[0], DATASETS):
         for d in DEPTHS:
-            pts = sorted((p[3], p[6]) for p in points if p[0] == ds and p[2] == d)
+            pts = [(p[3], p[6]) for p in points if p[0] == ds and p[2] == d]
             if not pts:
                 continue
-            ax.plot([x for x, _ in pts], [y for _, y in pts], color=colors[d], linewidth=0.9, marker="o",
-                    markersize=2.5, label=f"{d}x")
+            ax.scatter([x for x, _ in pts], [y for _, y in pts], color=colors[d], s=10, linewidths=0, alpha=0.85,
+                       label=f"{d}x")
         ax.axhline(0, color="0.4", linewidth=0.6, linestyle=":")
         ax.set_title(label, fontsize=10)
         ax.set_xlabel("Sites where the sample differs from the reference", fontsize=9)

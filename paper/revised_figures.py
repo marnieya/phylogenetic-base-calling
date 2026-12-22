@@ -148,7 +148,7 @@ METRIC_LABELS = {
 LINESTYLES = ["-", "--", ":", "-."]
 FS = 9
 SA_SIZE = 34
-PP_MS = 3.0
+PP_MS = 3.8
 REC_MS = 9.0
 
 
@@ -234,54 +234,36 @@ def _threshold_colorbar(fig, pp_color):
 SA_MARKERS = {0: "^", 1: "P", 2: "s", 3: "X"}   # SA point shape per setting (mincov / ARTIC minimum depth)
 
 
-def _cells(panels, depths, one_style):
+def _cells(panels, depths, grouped):
     """The panels to draw: [(dataset, settings, means, depths in the panel, title, row, col, group)], and the
-    grid. Default: one panel per dataset (left to right), all depths in it, one group (shared axes).
-    one_style (--depths all): one panel per dataset and depth; the depths go in pairs of panels (datasets left
-    to right, e.g. Illumina left of ONT), the first half of the depths in the top row, the rest below; panels
-    share axes only within a depth (group)."""
-    if not one_style:
-        return ([(ds, st_, m, depths, LOOK[ds][0], 0, c, 0) for c, (ds, st_, m) in enumerate(panels)],
-                1, len(panels))
-    half = (len(depths) + 1) // 2
-    n = len(panels)
+    grid. Default: one row, one panel per dataset (left to right), all depths in it. grouped (--depths all):
+    the first half of the depths in the top row, the rest in the bottom row, one panel per dataset in each
+    (e.g. Illumina left of ONT). Panels share axes only within a group, i.e. a row (the same depths)."""
+    groups = [depths] if not grouped else [depths[:(len(depths) + 1) // 2], depths[(len(depths) + 1) // 2:]]
     cells = []
-    for i, d in enumerate(depths):
-        row, pos = i // half, i % half
-        for k, (ds, st_, m) in enumerate(panels):
-            cells.append((ds, st_, m, [d], f"{LOOK[ds][0]}, {d}x", row, pos * n + k, i))
-    return cells, 2, half * n
+    for row, ds_depths in enumerate(groups):
+        span = ds_depths[0] if len(ds_depths) == 1 else f"{ds_depths[0]}-{ds_depths[-1]}"
+        for col, (ds, st_, m) in enumerate(panels):
+            title = LOOK[ds][0] if not grouped else f"{LOOK[ds][0]}, {span}x"
+            cells.append((ds, st_, m, ds_depths, title, row, col, row))
+    return cells, len(groups), len(panels)
 
 
-def draw_figure(panels, depths, metric, filename, err_scale="symlog", one_style=False, sa_labels=False):
+def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=False, sa_labels=False):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
 
     sa_color, pp_color = _method_colors()
-    cells, nrows, ncols = _cells(panels, depths, one_style)
-    w, h = (3.4, 3.2) if not one_style else (2.5, 2.5)
-    fig = plt.figure(figsize=(w * ncols + 1.8, h * nrows))
-    # axes shared only between panels of the same depths (group): one group in the default layout, one per depth
-    # in *_all, where each depth is a pair of panels with a little more space between pairs
+    cells, nrows, ncols = _cells(panels, depths, grouped)
+    fig = plt.figure(figsize=(3.4 * ncols + 1.8, 3.2 * nrows))
+    grid = fig.add_gridspec(nrows, ncols, wspace=0.12, hspace=0.38)
+    # axes shared only between panels of the same depths (a group = a row)
     group_first, ax_at = {}, {}
-    if one_style:
-        n = len(panels)
-        outer = fig.add_gridspec(nrows, ncols // n, wspace=0.32, hspace=0.38)
-        inner = {}
-    else:
-        grid = fig.add_gridspec(nrows, ncols, wspace=0.12)
     for ds, _, _, _, _, row, col, group in cells:
-        if one_style:
-            pos, k = divmod(col, n)
-            if (row, pos) not in inner:
-                inner[(row, pos)] = outer[row, pos].subgridspec(1, n, wspace=0.08)
-            spec = inner[(row, pos)][0, k]
-        else:
-            spec = grid[row, col]
         base = group_first.get(group)
-        ax = fig.add_subplot(spec, sharex=base, sharey=base)
+        ax = fig.add_subplot(grid[row, col], sharex=base, sharey=base)
         if base is None:
             group_first[group] = ax
         else:
@@ -295,8 +277,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", one_style=
             pm = means.get(d)
             if pm is None:
                 continue
-            ls = LINESTYLES[i % len(LINESTYLES)]
-            open_sa = len(cell_depths) > 1 and i == 0   # SA has no line: the first depth's points are open
+            ls = LINESTYLES[i % len(LINESTYLES)]   # depth: line style, for PP and SA alike
             xs = [p["cr"] for p in pm["PP"]]
             ys = [p[metric] for p in pm["PP"]]
             ax.plot(xs, ys, color=pp_color, linestyle=ls, linewidth=1.3, zorder=3)
@@ -306,14 +287,14 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", one_style=
             r = pm["PP"][REC_IDX]   # the ring sits around the recommended threshold's own point
             ax.plot(r["cr"], r[metric], marker="o", markersize=REC_MS, markerfacecolor="none",
                     markeredgecolor="black", markeredgewidth=1.0, linestyle="none", zorder=6)
-            for s_ in settings:
-                m, n_in, _, _ = pm["SA"][s_]
-                if not n_in:
-                    continue
+            sa_pts = [(s_, pm["SA"][s_][0]) for s_ in settings if pm["SA"][s_][1]]
+            if len(sa_pts) > 1:   # SA's settings joined in order, in the depth's line style
+                ax.plot([m["cr"] for _, m in sa_pts], [m[metric] for _, m in sa_pts], color=sa_color,
+                        linestyle=ls, linewidth=1.1, zorder=5)
+            for s_, m in sa_pts:
                 settings_seen.add(s_)
-                ax.scatter(m["cr"], m[metric], marker=SA_MARKERS[s_], s=SA_SIZE,
-                           facecolor="white" if open_sa else sa_color, edgecolor=sa_color if open_sa else "black",
-                           linewidth=1.2 if open_sa else 0.5, zorder=7)
+                ax.scatter(m["cr"], m[metric], marker=SA_MARKERS[s_], s=SA_SIZE, facecolor=sa_color,
+                           edgecolor="black", linewidth=0.5, zorder=7)
                 if sa_labels:   # optional text labels (the shape already gives the setting)
                     ann = ax.annotate(f"mincov={s_}", (m["cr"], m[metric]), xytext=(4, 2),
                                       textcoords="offset points", fontsize=FS - 2.5, zorder=8,
@@ -322,8 +303,8 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", one_style=
                                       arrowprops=dict(arrowstyle="-", color="0.5", linewidth=0.4, shrinkA=0,
                                                       shrinkB=3))
                     labels.setdefault(k, (ax, []))[1].append((ann, m["cr"], m[metric]))
-        ax.set_title(title, fontsize=FS + (1 if not one_style else 0))
-        if row == nrows - 1 or not one_style:
+        ax.set_title(title, fontsize=FS + 1)
+        if row == nrows - 1:
             ax.set_xlabel("Call rate (called sites / 29,903)", fontsize=FS)
         if col == 0:
             ax.set_ylabel(METRIC_LABELS[metric], fontsize=FS)
@@ -347,9 +328,9 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", one_style=
     if metric != "acc":
         for ax in used:
             _error_ticks(ax)
-    # explicit margins (tight_layout does not handle the nested grids); the legend and colour bar go right of 0.84
-    if one_style:
-        fig.subplots_adjust(left=0.07, right=0.84, top=0.92, bottom=0.1)
+    # explicit margins; the legend and colour bar go right of 0.84
+    if grouped:
+        fig.subplots_adjust(left=0.1, right=0.84, top=0.93, bottom=0.09)
     else:
         fig.subplots_adjust(left=0.09, right=0.84, top=0.88, bottom=0.15)
     for ax, lab in labels.values():
@@ -360,10 +341,11 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", one_style=
     handles += [Line2D([], [], color=pp_color, marker="o", markersize=PP_MS, linewidth=1.3, label="PP"),
                 Line2D([], [], color="black", marker="o", markerfacecolor="none", markersize=REC_MS - 1,
                        linestyle="none", label=f"PP at {_fmt_threshold(THRESHOLDS[REC_IDX])}")]
-    if not one_style:
-        handles += [Line2D([], [], color="0.3", linestyle=LINESTYLES[i % len(LINESTYLES)], linewidth=1.5,
-                           marker="s", markersize=5, markerfacecolor="white" if (len(depths) > 1 and i == 0) else "0.3",
-                           markeredgecolor="0.3", label=f"{d}x") for i, d in enumerate(depths)]
+    groups = sorted({tuple(c[3]) for c in cells}, key=lambda g: depths.index(g[0]))
+    for i in range(max(len(g) for g in groups)):   # line style per depth (per position within a row)
+        names = " / ".join(f"{g[i]}x" for g in groups if i < len(g))
+        handles.append(Line2D([], [], color="0.3", linestyle=LINESTYLES[i % len(LINESTYLES)], linewidth=1.5,
+                              label=names))
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.845, 0.97), fontsize=FS - 1,
                frameon=False, handlelength=2.4)
     _threshold_colorbar(fig, pp_color)
@@ -374,9 +356,9 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", one_style=
 
 CAPTION = {
     "real": ("Accuracy and call rate of SA and PP on real data: short reads (Illumina, 81 runs; a) and long reads "
-             "(ONT R9.4.1, 60 specimens; b), at {depths} mean depth (one panel per dataset: PP line style and open/filled SA by depth; *_all: "
-             "one panel per depth). SA: the consensus assembly, one point per minimum depth required to call a "
-             "site, shape by setting (triangle, plus, square, cross: mincov 0, 1, 2, 3; viral-ngs min_coverage "
+             "(ONT R9.4.1, 60 specimens; b), at {depths} mean depth (line style by depth, for PP and SA; *_all: 0.8-3x in the top row, 5-20x "
+             "below, axes shared within a row). SA: the consensus assembly, one point per minimum depth required "
+             "to call a site, joined in order of the setting, shape by setting (triangle, plus, square, cross: mincov 0, 1, 2, 3; viral-ngs min_coverage "
              "for Illumina, ARTIC minimum depth 1-3 for ONT); the paper's SA is mincov=3. PP: the posterior call at every "
              "threshold (curve), the recommended threshold 1 - 1e-5 ringed. Scored at the sites with reads where "
              "the full-depth consensus has a base; call rate over the 29,903 genome positions. Points are means "
@@ -396,7 +378,7 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--depths", nargs="+", default=["1", "5"],
                     help="depths compared within a panel; 'all' = every depth (" + ", ".join(st.DEPTHS)
-                         + "), drawn in one line style, files *_all.pdf")
+                         + "), the lower half in the top row and the rest below, files *_all.pdf")
     ap.add_argument("--rebuild", action="store_true")
     ap.add_argument("--err-scale", choices=["symlog", "linear"], default="symlog")
     ap.add_argument("--sa-labels", action="store_true", help="also write mincov=k next to each SA point")
@@ -404,9 +386,9 @@ def main(argv=None):
     os.makedirs(a.out, exist_ok=True)
     keys = [k for _, ks in FIGURES for k in ks]
     data = load_data(a.root, a.out, keys, a.rebuild)
-    one_style = a.depths == ["all"]
-    depths = list(st.DEPTHS) if one_style else a.depths
-    tag = "all" if one_style else "v".join(depths)
+    grouped = a.depths == ["all"]
+    depths = list(st.DEPTHS) if grouped else a.depths
+    tag = "all" if grouped else "v".join(depths)
     rows, captions = [], []
     for fig_name, ks in FIGURES:
         panels = build_panels(data, ks, depths)
@@ -414,7 +396,7 @@ def main(argv=None):
             continue
         for metric in ("acc", "err_called", "err_genome"):
             draw_figure(panels, depths, metric, os.path.join(a.out, f"revised_{fig_name}_{metric}_{tag}.pdf"),
-                        a.err_scale, one_style, a.sa_labels)
+                        a.err_scale, grouped, a.sa_labels)
         captions.append(f"revised_{fig_name}_*_{tag}.pdf\n"
                         + CAPTION[fig_name].format(depths=", ".join(f"{d}x" for d in depths)) + "\n")
         for ds, settings, means in panels:
