@@ -140,11 +140,20 @@ def build_panels(data, keys, depths):
 # ---------------------------------------------------------------------------
 # Drawing
 
+def _mid_point(xs, ys):
+    """The curve's point nearest the middle of its call-rate span (where a depth label goes, away from the
+    crowded ends)."""
+    mid = (min(xs) + max(xs)) / 2.0
+    i = min(range(len(xs)), key=lambda j: abs(xs[j] - mid))
+    return xs[i], ys[i]
+
+
 METRIC_LABELS = {
     "acc": "Accuracy (correct / called sites)",
     "err_called": "Errors per 10,000 called bases",
     "err_genome": "Errors per 10,000 genome positions",
 }
+METRIC_LABELS_SHORT = {"err_called": "Errors per 10kbp"}   # the *_all figures' shorter rows
 LINESTYLES = ["-", "--", ":", "-."]
 FS = 9
 SA_SIZE = 34
@@ -284,14 +293,15 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
             # small filled circles, coloured from PP colour (no threshold) to black (most stringent)
             ax.scatter(xs, ys, marker="o", s=PP_MS ** 2, linewidths=0, zorder=4,
                        c=[_lerp_to_black(pp_color, 1 - t / (N_THRESHOLDS - 1)) for t in range(len(xs))])
-            if len(cell_depths) > 1:   # name the depth at the PP curve's no-threshold end
-                ann = ax.annotate(f"{d}x", (xs[-1], ys[-1]), xytext=(4, 2), textcoords="offset points",
+            if len(cell_depths) > 1:   # name the depth near the middle of the PP curve
+                lx, ly = _mid_point(xs, ys)
+                ann = ax.annotate(f"{d}x", (lx, ly), xytext=(4, 2), textcoords="offset points",
                                   fontsize=FS - 1.5, color=_lerp_to_black(pp_color, 0.3), zorder=9,
                                   bbox=dict(boxstyle="square,pad=0.1", facecolor="white", edgecolor="none",
                                             alpha=0.75),
                                   arrowprops=dict(arrowstyle="-", color="0.5", linewidth=0.4, shrinkA=0,
                                                   shrinkB=2))
-                curve_labels.setdefault(k, (ax, [], []))[1].append((ann, xs[-1], ys[-1]))
+                curve_labels.setdefault(k, (ax, [], []))[1].append((ann, lx, ly))
             r = pm["PP"][REC_IDX]   # the ring sits around the recommended threshold's own point
             ax.plot(r["cr"], r[metric], marker="o", markersize=REC_MS, markerfacecolor="none",
                     markeredgecolor="black", markeredgewidth=1.0, linestyle="none", zorder=6)
@@ -299,15 +309,15 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
             if len(sa_pts) > 1:   # SA's settings joined in order, in the depth's line style
                 ax.plot([m["cr"] for _, m in sa_pts], [m[metric] for _, m in sa_pts], color=sa_color,
                         linestyle=ls, linewidth=1.1, zorder=5)
-            if len(cell_depths) > 1 and sa_pts:   # and at SA's strictest setting (its low call-rate end)
-                m_end = sa_pts[-1][1]
-                ann = ax.annotate(f"{d}x", (m_end["cr"], m_end[metric]), xytext=(4, 2), textcoords="offset points",
+            if len(cell_depths) > 1 and sa_pts:   # and near the middle of the SA curve
+                lx, ly = _mid_point([m["cr"] for _, m in sa_pts], [m[metric] for _, m in sa_pts])
+                ann = ax.annotate(f"{d}x", (lx, ly), xytext=(4, 2), textcoords="offset points",
                                   fontsize=FS - 1.5, color=_lerp_to_black(sa_color, 0.3), zorder=9,
                                   bbox=dict(boxstyle="square,pad=0.1", facecolor="white", edgecolor="none",
                                             alpha=0.75),
                                   arrowprops=dict(arrowstyle="-", color="0.5", linewidth=0.4, shrinkA=0,
                                                   shrinkB=3))
-                curve_labels.setdefault(k, (ax, [], []))[1].append((ann, m_end["cr"], m_end[metric]))
+                curve_labels.setdefault(k, (ax, [], []))[1].append((ann, lx, ly))
             for s_, m in sa_pts:
                 curve_labels.setdefault(k, (ax, [], []))[2].append((m["cr"], m[metric]))
                 settings_seen.add(s_)
@@ -325,7 +335,8 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
         if row == nrows - 1:
             ax.set_xlabel("Call rate (called sites / 29,903)", fontsize=FS)
         if col == 0:
-            ax.set_ylabel(METRIC_LABELS[metric], fontsize=FS)
+            ax.set_ylabel(METRIC_LABELS_SHORT.get(metric, METRIC_LABELS[metric]) if grouped
+                          else METRIC_LABELS[metric], fontsize=FS)
         ax.tick_params(labelsize=FS - 1)
         if metric == "acc":
             ax.ticklabel_format(axis="y", useOffset=False, style="plain")   # 0.9995, not "+1" and -0.0005

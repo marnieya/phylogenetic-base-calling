@@ -232,3 +232,22 @@ def test_axes_shared_only_within_a_depth(tmp_path, monkeypatch):
     ill5 = by_title["Short reads (Illumina), 5x"]
     assert ill1.get_shared_y_axes().joined(ill1, ont1)
     assert not ill1.get_shared_y_axes().joined(ill1, ill5)
+
+
+def test_depth_labels_mid_curve_and_short_error_label(tmp_path, monkeypatch):
+    """1v5 depth labels sit near the middle of each curve's call-rate span; *_all uses 'Errors per 10kbp'."""
+    assert rf._mid_point([0.1, 0.2, 0.5, 0.9], [1, 2, 3, 4]) == (0.5, 3)
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    root, out = _root(tmp_path), tmp_path / "figs"
+    out.mkdir()
+    data = rf.load_data(str(root), str(out), ["real", "ont"], False)
+    figs = []
+    monkeypatch.setattr(plt, "close", lambda fig: figs.append(fig))
+    depths = list(rf.st.DEPTHS)
+    rf.draw_figure(rf.build_panels(data, ["real", "ont"], depths), depths, "err_called", str(out / "a.pdf"),
+                   grouped=True)
+    assert {a.get_ylabel() for a in figs[0].axes if a.get_ylabel()} - {"PP threshold"} == {"Errors per 10kbp"}
+    rf.draw_figure(rf.build_panels(data, ["real", "ont"], ["1", "5"]), ["1", "5"], "acc", str(out / "b.pdf"))
+    texts = [t.get_text() for a in figs[1].axes for t in a.texts]
+    assert "1x" in texts and "5x" in texts
