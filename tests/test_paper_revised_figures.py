@@ -186,16 +186,15 @@ def test_threshold_colorbar_runs_from_no_threshold_to_most_stringent():
     plt.close(fig)
 
 
-def test_all_layout_two_by_two():
-    """--depths all: 0.8/1/3x together in the top row, 5/10/20x in the bottom row, Illumina left of ONT;
-    each row is one group (shared axes)."""
+def test_all_layout_one_row_per_depth():
+    """--depths all: one row per depth, Illumina left of ONT; each row is one group (shared axes)."""
     panels = [("real", [0, 1, 2, 3], {}), ("ont", [1, 2, 3], {})]
     cells, nrows, ncols = rf._cells(panels, list(rf.st.DEPTHS), grouped=True)
-    assert (nrows, ncols) == (2, 2)
-    assert [(c[0], c[3], c[5], c[6], c[7]) for c in cells] == [
-        ("real", ["0.8", "1", "3"], 0, 0, 0), ("ont", ["0.8", "1", "3"], 0, 1, 0),
-        ("real", ["5", "10", "20"], 1, 0, 1), ("ont", ["5", "10", "20"], 1, 1, 1)]
-    assert cells[1][4] == "Long reads (ONT), 0.8-3x"
+    assert (nrows, ncols) == (6, 2)
+    assert [(c[0], c[3], c[5], c[6], c[7]) for c in cells][:4] == [
+        ("real", ["0.8"], 0, 0, 0), ("ont", ["0.8"], 0, 1, 0), ("real", ["1"], 1, 0, 1), ("ont", ["1"], 1, 1, 1)]
+    assert cells[-1][:1] + (cells[-1][3], cells[-1][5]) == ("ont", ["20"], 5)
+    assert cells[1][4] == "Long reads (ONT), 0.8x"
     cells, nrows, ncols = rf._cells(panels, ["1", "5"], grouped=False)
     assert (nrows, ncols) == (1, 2) and cells[1][3] == ["1", "5"] and {c[7] for c in cells} == {0}
 
@@ -216,7 +215,7 @@ def test_draw_both_layouts(tmp_path):
 
 
 def test_axes_shared_only_within_a_depth(tmp_path, monkeypatch):
-    """In *_all, the panels of one row (the same depths) share their axes; the two rows do not."""
+    """In *_all, the two panels of one row (the same depth) share their axes; rows do not."""
     pytest.importorskip("matplotlib")
     import matplotlib.pyplot as plt
     root, out = _root(tmp_path), tmp_path / "figs"
@@ -229,7 +228,7 @@ def test_axes_shared_only_within_a_depth(tmp_path, monkeypatch):
     rf.draw_figure(panels, depths, "acc", str(out / "t.pdf"), grouped=True)
     axes = [a for a in figs[0].axes if a.get_title()]
     by_title = {a.get_title(): a for a in axes}
-    ill1, ont1 = by_title["Short reads (Illumina), 0.8-3x"], by_title["Long reads (ONT), 0.8-3x"]
-    ill5 = by_title["Short reads (Illumina), 5-20x"]
+    ill1, ont1 = by_title["Short reads (Illumina), 1x"], by_title["Long reads (ONT), 1x"]
+    ill5 = by_title["Short reads (Illumina), 5x"]
     assert ill1.get_shared_y_axes().joined(ill1, ont1)
     assert not ill1.get_shared_y_axes().joined(ill1, ill5)

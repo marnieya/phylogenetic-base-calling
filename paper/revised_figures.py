@@ -237,9 +237,9 @@ SA_MARKERS = {0: "^", 1: "P", 2: "s", 3: "X"}   # SA point shape per setting (mi
 def _cells(panels, depths, grouped):
     """The panels to draw: [(dataset, settings, means, depths in the panel, title, row, col, group)], and the
     grid. Default: one row, one panel per dataset (left to right), all depths in it. grouped (--depths all):
-    the first half of the depths in the top row, the rest in the bottom row, one panel per dataset in each
-    (e.g. Illumina left of ONT). Panels share axes only within a group, i.e. a row (the same depths)."""
-    groups = [depths] if not grouped else [depths[:(len(depths) + 1) // 2], depths[(len(depths) + 1) // 2:]]
+    one row per depth, one panel per dataset in it (e.g. Illumina left of ONT). Panels share axes only within
+    a group, i.e. a row (the same depths), so each depth's axes fit that depth."""
+    groups = [depths] if not grouped else [[d] for d in depths]
     cells = []
     for row, ds_depths in enumerate(groups):
         span = ds_depths[0] if len(ds_depths) == 1 else f"{ds_depths[0]}-{ds_depths[-1]}"
@@ -257,8 +257,8 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
 
     sa_color, pp_color = _method_colors()
     cells, nrows, ncols = _cells(panels, depths, grouped)
-    fig = plt.figure(figsize=(3.4 * ncols + 1.8, 3.2 * nrows))
-    grid = fig.add_gridspec(nrows, ncols, wspace=0.12, hspace=0.38)
+    fig = plt.figure(figsize=(3.4 * ncols + 1.8, (2.2 if grouped else 3.2) * nrows))   # shorter rows in *_all
+    grid = fig.add_gridspec(nrows, ncols, wspace=0.12, hspace=0.5 if grouped else 0.38)
     # axes shared only between panels of the same depths (a group = a row)
     group_first, ax_at = {}, {}
     for ds, _, _, _, _, row, col, group in cells:
@@ -330,7 +330,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
             _error_ticks(ax)
     # explicit margins; the legend and colour bar go right of 0.84
     if grouped:
-        fig.subplots_adjust(left=0.1, right=0.84, top=0.93, bottom=0.09)
+        fig.subplots_adjust(left=0.12, right=0.84, top=0.96, bottom=0.05)
     else:
         fig.subplots_adjust(left=0.09, right=0.84, top=0.88, bottom=0.15)
     for ax, lab in labels.values():
@@ -342,7 +342,8 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
                 Line2D([], [], color="black", marker="o", markerfacecolor="none", markersize=REC_MS - 1,
                        linestyle="none", label=f"PP at {_fmt_threshold(THRESHOLDS[REC_IDX])}")]
     groups = sorted({tuple(c[3]) for c in cells}, key=lambda g: depths.index(g[0]))
-    for i in range(max(len(g) for g in groups)):   # line style per depth (per position within a row)
+    n_styles = max(len(g) for g in groups)
+    for i in range(n_styles if n_styles > 1 else 0):   # line style per depth, when a panel holds several
         names = " / ".join(f"{g[i]}x" for g in groups if i < len(g))
         handles.append(Line2D([], [], color="0.3", linestyle=LINESTYLES[i % len(LINESTYLES)], linewidth=1.5,
                               label=names))
@@ -356,8 +357,8 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
 
 CAPTION = {
     "real": ("Accuracy and call rate of SA and PP on real data: short reads (Illumina, 81 runs; a) and long reads "
-             "(ONT R9.4.1, 60 specimens; b), at {depths} mean depth (line style by depth, for PP and SA; *_all: 0.8-3x in the top row, 5-20x "
-             "below, axes shared within a row). SA: the consensus assembly, one point per minimum depth required "
+             "(ONT R9.4.1, 60 specimens; b), at {depths} mean depth (line style by depth, for PP and SA; *_all: one row per depth, its own "
+             "axes, the two datasets side by side sharing them). SA: the consensus assembly, one point per minimum depth required "
              "to call a site, joined in order of the setting, shape by setting (triangle, plus, square, cross: mincov 0, 1, 2, 3; viral-ngs min_coverage "
              "for Illumina, ARTIC minimum depth 1-3 for ONT); the paper's SA is mincov=3. PP: the posterior call at every "
              "threshold (curve), the recommended threshold 1 - 1e-5 ringed. Scored at the sites with reads where "
