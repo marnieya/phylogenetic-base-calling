@@ -88,7 +88,7 @@ def test_main_without_drawing(tmp_path, monkeypatch):
     assert names == ["revised_real_acc_1v5.pdf", "revised_sim_acc_1v5.pdf"]   # the main figures only
     assert drawn[0][1] == ["real", "ont"] and drawn[1][1] == ["sim_art"]   # no GENOMICON-Seq file in this OUT
     lines = list(csv.DictReader(open(out / "revised_figures_coords_1v5.csv")))
-    ont_sa1 = [r for r in lines if r["dataset"] == "ont" and r["depth"] == "5" and r["method"] == "SA"
+    ont_sa1 = [r for r in lines if r["dataset"] == "ont" and r["depth_label"] == "5" and r["method"] == "SA"
                and r["setting_or_threshold"] == "1"][0]
     assert (ont_sa1["n_units_in_mean"], ont_sa1["n_left_out"]) == ("1", "1")
     assert not [r for r in lines if r["dataset"] == "sim_custom"]
@@ -227,9 +227,11 @@ def test_axes_shared_only_within_a_depth(tmp_path, monkeypatch):
     monkeypatch.setattr(plt, "close", lambda fig: figs.append(fig))
     rf.draw_figure(panels, depths, "acc", str(out / "t.pdf"), grouped=True)
     axes = [a for a in figs[0].axes if a.get_title()]
-    by_title = {a.get_title(): a for a in axes}
+    strip = lambda t: t.rsplit(" (", 1)[0] if t.endswith(" realized)") else t   # drop " (<r>x realized)"
+    by_title = {strip(a.get_title()): a for a in axes}
     ill1, ont1 = by_title["Short reads (Illumina), 1x"], by_title["Long reads (ONT), 1x"]
     ill5 = by_title["Short reads (Illumina), 5x"]
+    assert ill1.get_title().endswith("x realized)")   # panels with data show their realized depth
     assert ill1.get_shared_y_axes().joined(ill1, ont1)
     assert not ill1.get_shared_y_axes().joined(ill1, ill5)
 
@@ -250,7 +252,23 @@ def test_depth_labels_mid_curve_and_short_error_label(tmp_path, monkeypatch):
     assert {a.get_ylabel() for a in figs[0].axes if a.get_ylabel()} - {"PP threshold"} == {"Errors per 10kbp"}
     rf.draw_figure(rf.build_panels(data, ["real", "ont"], ["1", "5"]), ["1", "5"], "acc", str(out / "b.pdf"))
     texts = [t.get_text() for a in figs[1].axes for t in a.texts]
-    assert "1x" in texts and "5x" in texts
+    depth_texts = [t for t in texts if t.endswith("x") and t[:-1].replace(".", "").isdigit()]
+    assert len(depth_texts) >= 4 and all("." in t for t in depth_texts)   # every PP curve, as realized depth
+
+
+def test_match_by_realized_depth():
+    """ONT's 1v5 curves take the labels whose realized depth is nearest Illumina's at 1x and 5x."""
+    def unit(realized):
+        m = {k: 0.5 for k in rf.METRIC_KEYS}
+        return {"SA": {s: m for s in (0, 1, 2, 3)}, "PP": [m] * rf.N_THRESHOLDS, "realized": realized}
+    data = {"real": {("-", d): {"r": unit(r)} for d, r in (("1", 1.13), ("5", 5.58), ("3", 3.36))},
+            "ont": {("-", d): {"o": unit(r)} for d, r in (("1", 0.55), ("3", 1.64), ("5", 2.7), ("10", 5.41))}}
+    panels = dict((p[0], p[2]) for p in rf.build_panels(data, ["real", "ont"], ["1", "5"], match=True))
+    assert [panels["real"][d]["label"] for d in ("1", "5")] == ["1", "5"]
+    assert [panels["ont"][d]["label"] for d in ("1", "5")] == ["3", "10"]
+    assert rf._depth_text(panels["ont"]["5"]) == "5.4x"
+    plain = dict((p[0], p[2]) for p in rf.build_panels(data, ["real", "ont"], ["1", "5"]))
+    assert [plain["ont"][d]["label"] for d in ("1", "5")] == ["1", "5"]
 
 
 def test_labels_keep_off_the_curves():

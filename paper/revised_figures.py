@@ -4,6 +4,10 @@ of the final repo).
 
     python revised_figures.py --root $OUT --out <folder> [--depths 1 5] [--rebuild] [--err-scale symlog|linear]
 
+Depths are compared by realized depth, the mean reads per genome position in the pileup used for calling (from
+the call files). In the 1v5 figures ONT takes the nominal depths whose realized depth is nearest Illumina's at 1x
+and 5x (ONT realizes about half its label; decision 2026-12-22); each curve is labelled with its realized depth.
+
 One panel per dataset, the depths compared within it:
   revised_real_<metric>_<depths>.pdf   short reads (Illumina, 81 runs) | long reads (ONT, 60 specimens)
   revised_sim_<metric>_<depths>.pdf    ART | GENOMICON-Seq (70 genomes each)
@@ -32,7 +36,7 @@ import sys
 import scoring_table as st
 from plot_common import THRESHOLDS, N_THRESHOLDS, _fmt_threshold, _lerp_to_black
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 REC_IDX = st.REC_IDX
 METRIC_KEYS = {"cr": "C_over_T", "acc": "A_over_C", "err_called": "errors_per_10k_called",
                "err_genome": "errors_per_10k_genome"}
@@ -44,6 +48,10 @@ LOOK = {
     "sim_gs": ("GENOMICON-Seq", "D"),
 }
 FIGURES = [("real", ["real", "ont"]), ("sim", ["sim_art", "sim_gs"])]
+# datasets compared at matched realized depth: in the 1v5-style figures their depths are the labels whose realized
+# depth is nearest the reference dataset's at each depth given (ONT realizes about half its label; decision
+# 2026-12-22). The simulations stay close to their labels and keep them.
+MATCH_REALIZED = {"ont": "real"}
 
 
 # ---------------------------------------------------------------------------
@@ -69,8 +77,33 @@ def score_dataset(root, ds):
             "SA": {s: keep(res[("SA", s)][0]) for s in settings},
             "PP": [keep(m) for m in pp_by_t],
         }
+    for (group, depth), units in data.items():
+        for unit in units:
+            units[unit]["realized"] = None
+    for label, total in realized_depths(path).items():
+        parsed = st.parse_label(label, kind)
+        if parsed is not None and (parsed[2], parsed[3]) in data and parsed[0] in data[(parsed[2], parsed[3])]:
+            data[(parsed[2], parsed[3])][parsed[0]]["realized"] = total / st.GENOME_LENGTH
     print(f"{ds}: SA at the placed setting differs from the call file at {mismatches} sites", file=sys.stderr)
     return data
+
+
+def realized_depths(path):
+    """{sample label: reads summed over its call-file rows}. Divided by the genome length this is the realized
+    depth: the mean number of reads per genome position in the pileup used for calling (sites where the ground
+    truth has no base are not in the call file, so it is a slight underestimate)."""
+    totals = {}
+    with open(path, newline="") as fh:
+        reader = csv.reader(fh)
+        next(reader)
+        for row in reader:
+            if len(row) != 11:
+                continue
+            try:
+                totals[row[0]] = totals.get(row[0], 0) + int(row[2])
+            except ValueError:
+                continue
+    return totals
 
 
 def load_data(root, out, keys, rebuild):
@@ -121,24 +154,50 @@ def panel_means(units, settings):
                  _mean([m["cr"] for m in ok] + [0.0] * n_out))
     pp = [{k: _mean([u["PP"][t][k] for u in units.values() if u["PP"][t]]) for k in METRIC_KEYS}
           for t in range(N_THRESHOLDS)]
-    return {"SA": sa, "PP": pp, "n": len(units)}
+    realized = sorted(u["realized"] for u in units.values() if u.get("realized") is not None)
+    med = (realized[len(realized) // 2] if len(realized) % 2 else
+           (realized[len(realized) // 2 - 1] + realized[len(realized) // 2]) / 2) if realized else float("nan")
+    return {"SA": sa, "PP": pp, "n": len(units), "realized": med}
 
 
-def build_panels(data, keys, depths):
-    panels = []
+def build_panels(data, keys, depths, match=False):
+    """[(dataset, settings, {depth: means})]. Each means carries its own label ("label") and median realized
+    depth ("realized"). match: for a dataset in MATCH_REALIZED, the entry under depth d holds the label whose
+    realized depth is nearest (on a log scale) the reference dataset's at d."""
+    panels, all_means = [], {}
     for ds in keys:
         if ds not in data:
             continue
         settings = st.DATASETS[ds][3]
         groups = sorted({g for g, _ in data[ds]})
         group = groups[0] if groups else "-"
-        means = {d: panel_means(data[ds][(group, d)], settings) for d in depths if (group, d) in data[ds]}
+        every = {d: panel_means(data[ds][(group, d)], settings) for d in st.DEPTHS if (group, d) in data[ds]}
+        for d, m in every.items():
+            m["label"] = d
+        all_means[ds] = every
+        ref = MATCH_REALIZED.get(ds)
+        if match and ref in all_means:
+            means = {}
+            for d in depths:
+                target = all_means[ref].get(d, {}).get("realized")
+                cands = [(abs(math.log(m["realized"] / target)), lab) for lab, m in every.items()
+                         if target and target == target and m["realized"] == m["realized"] and m["realized"] > 0]
+                if cands:
+                    means[d] = every[min(cands)[1]]
+        else:
+            means = {d: every[d] for d in depths if d in every}
         panels.append((ds, settings, means))
     return panels
 
 
 # ---------------------------------------------------------------------------
 # Drawing
+
+def _depth_text(pm):
+    """A curve's depth label: its realized depth (median over units), e.g. 1.1x."""
+    r = pm.get("realized")
+    return f"{r:.1f}x" if r is not None and r == r else f"{pm.get('label', '?')}x"
+
 
 def _mid_point(xs, ys):
     """The curve's point nearest the middle of its call-rate span (where a depth label goes, away from the
@@ -272,7 +331,11 @@ def _cells(panels, depths, grouped):
     for row, ds_depths in enumerate(groups):
         span = ds_depths[0] if len(ds_depths) == 1 else f"{ds_depths[0]}-{ds_depths[-1]}"
         for col, (ds, st_, m) in enumerate(panels):
-            title = LOOK[ds][0] if not grouped else f"{LOOK[ds][0]}, {span}x"
+            title = LOOK[ds][0]
+            if grouped:
+                pm = m.get(ds_depths[0], {})
+                r = pm.get("realized")
+                title = f"{LOOK[ds][0]}, {span}x" + (f" ({r:.1f}x realized)" if r is not None and r == r else "")
             cells.append((ds, st_, m, ds_depths, title, row, col, row))
     return cells, len(groups), len(panels)
 
@@ -315,7 +378,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
                        c=[_lerp_to_black(pp_color, 1 - t / (N_THRESHOLDS - 1)) for t in range(len(xs))])
             if len(cell_depths) > 1:   # name the depth near the middle of the PP curve
                 lx, ly = _mid_point(xs, ys)
-                ann = ax.annotate(f"{d}x", (lx, ly), xytext=(4, 2), textcoords="offset points",
+                ann = ax.annotate(_depth_text(pm), (lx, ly), xytext=(4, 2), textcoords="offset points",
                                   fontsize=FS - 1.5, color=_lerp_to_black(pp_color, 0.3), zorder=9,
                                   bbox=dict(boxstyle="square,pad=0.1", facecolor="white", edgecolor="none",
                                             alpha=0.75),
@@ -332,7 +395,7 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
                 curves.setdefault(k, []).append(([m["cr"] for _, m in sa_pts], [m[metric] for _, m in sa_pts]))
             if len(cell_depths) > 1 and sa_pts:   # and near the middle of the SA curve
                 lx, ly = _mid_point([m["cr"] for _, m in sa_pts], [m[metric] for _, m in sa_pts])
-                ann = ax.annotate(f"{d}x", (lx, ly), xytext=(4, 2), textcoords="offset points",
+                ann = ax.annotate(_depth_text(pm), (lx, ly), xytext=(4, 2), textcoords="offset points",
                                   fontsize=FS - 1.5, color=_lerp_to_black(sa_color, 0.3), zorder=9,
                                   bbox=dict(boxstyle="square,pad=0.1", facecolor="white", edgecolor="none",
                                             alpha=0.75),
@@ -396,8 +459,9 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
                        linestyle="none", label=f"PP at {_fmt_threshold(THRESHOLDS[REC_IDX])}")]
     groups = sorted({tuple(c[3]) for c in cells}, key=lambda g: depths.index(g[0]))
     n_styles = max(len(g) for g in groups)
-    for i in range(n_styles if n_styles > 1 else 0):   # line style per depth, when a panel holds several
-        names = " / ".join(f"{g[i]}x" for g in groups if i < len(g))
+    order = ["lower depth", "higher depth"] if n_styles == 2 else [f"depth {i + 1}" for i in range(n_styles)]
+    for i in range(n_styles if n_styles > 1 else 0):   # line style per depth (curves carry their realized depth)
+        names = order[i]
         handles.append(Line2D([], [], color="0.3", linestyle=LINESTYLES[i % len(LINESTYLES)], linewidth=1.5,
                               label=names))
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.845, 0.97), fontsize=FS - 1,
@@ -410,8 +474,13 @@ def draw_figure(panels, depths, metric, filename, err_scale="symlog", grouped=Fa
 
 CAPTION = {
     "real": ("Accuracy and call rate of SA and PP on real data: short reads (Illumina, 81 runs; a) and long reads "
-             "(ONT R9.4.1, 60 specimens; b), at {depths} mean depth (line style by depth, for PP and SA; *_all: one row per depth, its own "
-             "axes, the two datasets side by side sharing them). SA: the consensus assembly, one point per minimum depth required "
+             "(ONT R9.4.1, 60 specimens; b), compared at matched realized depth, i.e. the mean number of reads per "
+             "genome position in the pileup used for calling (each curve labelled with its median). Illumina "
+             "subsamples realize about 1.1 times their nominal depth, ONT about 0.55 times (ARTIC soft-clips "
+             "adapter, barcode and primer sequence, and samtools mpileup ignores bases below quality 13 by "
+             "default), so ONT is shown at the nominal depths whose realized depth is nearest Illumina's "
+             "(1v5: Illumina nominal {depths}; line style: lower or higher depth, for PP and SA; *_all: one row "
+             "per nominal depth, realized depths in the panel titles, the two datasets side by side sharing axes). SA: the consensus assembly, one point per minimum depth required "
              "to call a site, joined in order of the setting, shape by setting (triangle, plus, square, cross: mincov 0, 1, 2, 3; viral-ngs min_coverage "
              "for Illumina, ARTIC minimum depth 1-3 for ONT); the paper's SA is mincov=3. PP: the posterior call at every "
              "threshold (curve), the recommended threshold 1 - 1e-5 ringed. Scored at the sites with reads where "
@@ -419,7 +488,7 @@ CAPTION = {
              "over the subsamples with calls; an SA setting whose assembly has no called base leaves that "
              "subsample out of that point."),
     "sim": ("As above for simulated MiSeq reads of 70 genomes: ART (MiSeq v3 profile; a) and GENOMICON-Seq "
-            "(b), at {depths} mean depth. SA: viral-ngs min_coverage 0-3 (mincov); the simulations' SA is mincov=0. "
+            "(b), at {depths} nominal depth (realized depth in the curve labels or panel titles). SA: viral-ngs min_coverage 0-3 (mincov); the simulations' SA is mincov=0. "
             "Ground truth: the genome the reads were simulated from."),
 }
 
@@ -448,7 +517,7 @@ def main(argv=None):
     tag = "all" if grouped else "v".join(depths)
     rows, captions = [], []
     for fig_name, ks in FIGURES:
-        panels = build_panels(data, ks, depths)
+        panels = build_panels(data, ks, depths, match=not grouped)
         if not panels:
             continue
         for metric in (a.metrics or (["err_called"] if grouped else ["acc"])):
@@ -458,17 +527,21 @@ def main(argv=None):
                         + CAPTION[fig_name].format(depths=", ".join(f"{d}x" for d in depths)) + "\n")
         for ds, settings, means in panels:
             for d, pm in means.items():
+                lab, real = pm["label"], pm["realized"]
+                print(f"{ds}: panel depth {d} = label {lab}x, realized {real:.2f}x (median over {pm['n']} units)",
+                      file=sys.stderr)
                 for s in settings:
                     m, n_in, n_out, cr0 = pm["SA"][s]
-                    rows.append([fig_name, ds, d, "SA", s, n_in, n_out, cr0] + [m[k] for k in METRIC_KEYS])
-                    print(f"{ds} {d}x SA {s}: mean over {n_in} units, {n_out} left out (no called base)",
+                    rows.append([fig_name, ds, lab, real, "SA", s, n_in, n_out, cr0] + [m[k] for k in METRIC_KEYS])
+                    print(f"{ds} {lab}x SA {s}: mean over {n_in} units, {n_out} left out (no called base)",
                           file=sys.stderr)
                 for t, p in enumerate(pm["PP"]):
-                    rows.append([fig_name, ds, d, "PP", _fmt_threshold(THRESHOLDS[t]), pm["n"], 0, ""]
+                    rows.append([fig_name, ds, lab, real, "PP", _fmt_threshold(THRESHOLDS[t]), pm["n"], 0, ""]
                                 + [p[k] for k in METRIC_KEYS])
     with open(os.path.join(a.out, f"revised_figures_coords_{tag}.csv"), "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["figure", "dataset", "depth", "method", "setting_or_threshold", "n_units_in_mean",
+        w.writerow(["figure", "dataset", "depth_label", "realized_depth_median", "method", "setting_or_threshold",
+                    "n_units_in_mean",
                     "n_left_out", "call_rate_left_out_as_0", "call_rate", "accuracy", "errors_per_10k_called",
                     "errors_per_10k_genome"])
         w.writerows(rows)
