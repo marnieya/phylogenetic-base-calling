@@ -41,3 +41,4 @@ PYTHON=python3
 # OUR_LINEAGES=/path/to/omicron_lineages.txt
 
 # INDEX_MAX_PER_GROUP=200000        # candidates kept per group
+# SCHEMES="all one none"            # Omicron representation levels; subsets use BENCH_NS and BENCH_SEEDS

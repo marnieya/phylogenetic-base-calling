@@ -13,6 +13,7 @@
 #   bench-table               the two TSVs as one cost table per stage, N and tool (for the response letter)
 #   meta-header               print the metadata table's column names and stop (they differ between releases)
 #   subset-index              index the metadata into the groups the subsets are drawn from, and count them
+#   subset-select             choose the sequences of every subset (scheme x N x seed) from those groups
 #
 # Later stages (subset selection, sequence extraction, one alignment, slicing, tronko-build, tronko-assign,
 # calls, figures) follow; see README.md.
@@ -41,6 +42,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${METADATA_TSV:=}"                    # the pool's metadata table (.tsv, .tsv.gz or .tsv.zst)
 : "${OUR_LINEAGES:=}"                    # one Pango lineage per line: the Omicron lineages of our samples
 : "${INDEX_MAX_PER_GROUP:=200000}"       # candidates kept per group when indexing the metadata
+: "${SCHEMES:=all one none}"             # Omicron representation: all our lineages / one sequence / none
 
 : "${BENCH_NS:=100 500 1000 5000}"
 : "${BENCH_SEEDS:=1}"                    # one draw per N and seed
@@ -62,6 +64,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 
 BENCH=$OUT/tree_quality/bench
 INDEX=$OUT/tree_quality/index
+SUBSETS=$OUT/tree_quality/subsets
 POOL=$BENCH/pool/pool.fasta
 DRAWS=$BENCH/draws
 ALIGN=$BENCH/align
@@ -334,6 +337,15 @@ stage_meta_header() {
         --our-lineages /dev/null --out /dev/null --show-header
 }
 
+stage_subset_select() {
+    [ -s "$INDEX/group_counts.tsv" ] || die "no index yet: run subset-index"
+    [ -n "$OUR_LINEAGES" ] || die "set OUR_LINEAGES in the config"
+    mkdir -p "$SUBSETS"
+    "$PYTHON" "$HERE/select_subsets.py" --index "$INDEX" --out "$SUBSETS" \
+        --our-lineages "$OUR_LINEAGES" --ns "$BENCH_NS" --seeds "$BENCH_SEEDS" --schemes "$SCHEMES"
+    log "wrote $SUBSETS (one id list per subset, plus subsets_summary.tsv and subsets_report.txt)"
+}
+
 stage_subset_index() {
     [ -n "$METADATA_TSV" ] || die "set METADATA_TSV in the config"
     [ -f "$METADATA_TSV" ] || die "METADATA_TSV not found: $METADATA_TSV"
@@ -363,5 +375,6 @@ case $stage in
     bench-table)  stage_bench_table ;;
     meta-header)  stage_meta_header ;;
     subset-index) stage_subset_index ;;
+    subset-select) stage_subset_select ;;
     *)            echo "unknown stage: $stage" >&2; usage ;;
 esac

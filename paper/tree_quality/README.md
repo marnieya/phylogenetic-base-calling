@@ -17,9 +17,9 @@ repository** — only the scripts.
 ## Status
 
 - **Benchmark stages: usable.** `preflight`, `bench-pool`, `bench-draw`, `bench-align`, `bench-tree`, `bench-table`.
-- **Metadata index: usable.** `meta-header`, `subset-index`.
-- **Subset selection onwards: not written yet** (selection, sequence extraction, one alignment, slicing,
-  tronko-build, tronko-assign, calls, figures).
+- **Metadata index and subset selection: usable.** `meta-header`, `subset-index`, `subset-select`.
+- **From sequence extraction onwards: not written yet** (extraction, one alignment, slicing, tronko-build,
+  tronko-assign, calls, figures).
 
 ## The experiment (settled 2026-12-24)
 
@@ -47,6 +47,29 @@ that case (64 of the 81 samples were collected after the reference was built), w
 Groups: `our_<lineage>` (one per lineage of our samples), `omicron_other`, `alpha`, `beta`, `gamma`, `delta`, and
 `other` (counted, not kept). The counts decide what is feasible: a quarter of N=5,000 from Beta and a quarter
 from Gamma is the tightest requirement, since both are rare in GenBank-derived pools.
+
+## Subset selection
+
+```sh
+./run.sh subset-select   # one id list per scheme x N x seed, from the indexed groups
+```
+
+- **all**: one sequence per Omicron lineage of our samples (as many lineages as the index found).
+- **one**: exactly one Omicron sequence, from `omicron_other`, so its lineage is not one of ours.
+- **none**: no Omicron.
+
+The rest of every subset is backbone, in equal parts Alpha, Beta, Gamma and Delta. A backbone group with too few
+candidates gives what it has and the shortfall is spread over the others; if the backbone runs out altogether the
+subset is smaller than N and `subsets_summary.tsv` says so in its `shortfall` column — no subset is quietly
+padded with something else.
+
+Draws are **nested**: within a group the candidates are shuffled once per seed and a subset of size q takes the
+first q, so the N=100 subset sits inside the N=500 one and differences between sizes are not draw noise.
+Selection is by lineage, since metadata cannot say whether a sequence is identical to one of our samples; how
+many of our 64 haplotypes have an exact match is measured later, from the alignment.
+
+The reference genome is not drawn from the pool: the alignment stage adds it to every subset, where it roots the
+tree and fixes the coordinates.
 
 ## Benchmark
 
