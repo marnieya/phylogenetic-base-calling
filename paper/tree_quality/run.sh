@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+# Tree-quality and cost experiment for the revision of the 2026 preprint.
+# See README.md in this folder.
+#
+#   ./run.sh <stage> [arguments]
+#
+# Stages:
+#   preflight                 check tools and paths; report which aligners and tree builders are usable
+#   bench-pool                one working pool FASTA from POOL_FASTA (decompressed, length-filtered, deduplicated)
+#   bench-draw                deterministic draws of BENCH_NS sequences from the pool, one per N and seed
+#   bench-align [N..]         time and measure each aligner on each draw (wall, CPU, peak RSS) -> bench_align.tsv
+#   bench-tree [N..]          time and measure each tree builder on the reference-guided alignments -> bench_tree.tsv
+#   bench-table               the two TSVs as one cost table per stage, N and tool (for the response letter)
+#
+# Later stages (subsets by clade and scheme, tronko-build, tronko-assign, calls, figures) are added once the
+# fact-finding settles which schemes are achievable; see README.md.
+#
+# Nothing here writes into the preprint's results. Everything is written under $OUT.
+# No sequence data belongs in this repository: the pool, draws, alignments and trees stay under $OUT.
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+die() { echo "error: $*" >&2; exit 1; }
+log() { echo "[$(date '+%F %T')] $*" >&2; }
+
+CONFIG=${CONFIG:-$HERE/config.sh}
+[ -f "$CONFIG" ] || die "no config: copy $HERE/config.example.sh to $CONFIG and edit it (or set CONFIG=/path/to/config.sh)"
+# shellcheck source=/dev/null
+. "$CONFIG"
+
+# ---------------------------------------------------------------------------
+# Settings (defaults; override in the config)
+
+: "${OUT:?set OUT in the config}"
+: "${REF_FASTA:?set REF_FASTA in the config}"
+: "${POOL_FASTA:=}"                      # unaligned sequences (.fasta, .fasta.gz or .fasta.zst)
+
+: "${BENCH_NS:=100 500 1000 5000}"
+: "${BENCH_SEEDS:=1}"                    # one draw per N and seed
+: "${BENCH_THREADS:=4}"
+: "${BENCH_MIN_LEN:=29000}"              # pool filter: sequences shorter than this are dropped
+: "${BENCH_MAX_AMBIG:=0.05}"             # pool filter: maximum fraction of N
+: "${BENCH_POOL_LIMIT:=0}"               # >0: stop reading the source after this many kept sequences (trial pool)
+: "${BENCH_RAXML_MAX_N:=1000}"           # above this, raxml-ng is skipped unless BENCH_FORCE_RAXML=1
+: "${BENCH_FORCE_RAXML:=0}"
+
+: "${PYTHON:=python3}"
+: "${SEQTK:=seqtk}"
+: "${MAFFT:=mafft}"
+: "${NEXTCLADE:=nextclade}"
+: "${FAMSA:=famsa}"
+: "${FASTTREE:=FastTree}"
+: "${RAXML_NG:=raxml-ng}"
+: "${IQTREE:=iqtree2}"
+
+BENCH=$OUT/tree_quality/bench
+POOL=$BENCH/pool/pool.fasta
+DRAWS=$BENCH/draws
+ALIGN=$BENCH/align
+TREES=$BENCH/trees
+ALIGN_TSV=$BENCH/bench_align.tsv
+TREE_TSV=$BENCH/bench_tree.tsv
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# GNU time gives peak RSS; without it we still get wall-clock time.
+GNU_TIME=
+for c in /usr/bin/time gtime; do
+    if "$c" -v true >/dev/null 2>&1; then GNU_TIME=$c; break; fi
+done
+
+# run_timed <tsv> <stage> <tool> <n> <seed> <threads> -- <command...>
+# Appends one row: stage tool n seed threads wall_s user_s sys_s max_rss_kb exit_code date
+run_timed() {
+    local tsv=$1 stage=$2 tool=$3 n=$4 seed=$5 threads=$6; shift 7   # the 7th argument is --
+    local tmp; tmp=$(mktemp)
+    local start end wall user sys rss code=0
+    start=$(date +%s.%N)
+    if [ -n "$GNU_TIME" ]; then
+        "$GNU_TIME" -v -o "$tmp" "$@" >/dev/null 2>"$tmp.err" || code=$?
+        user=$(awk -F': ' '/User time/{print $2}' "$tmp" 2>/dev/null || echo NA)
+        sys=$(awk -F': ' '/System time/{print $2}' "$tmp" 2>/dev/null || echo NA)
+        rss=$(awk -F': ' '/Maximum resident set size/{print $2}' "$tmp" 2>/dev/null || echo NA)
+    else
+        "$@" >/dev/null 2>"$tmp.err" || code=$?
+        user=NA; sys=NA; rss=NA
+    fi
+    end=$(date +%s.%N)
+    wall=$(awk -v a="$start" -v b="$end" 'BEGIN{printf "%.1f", b-a}')
+    if [ "$code" != 0 ]; then
+        log "FAILED ($code): $tool N=$n seed=$seed -- last stderr lines:"
+        tail -3 "$tmp.err" >&2 || true
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$stage" "$tool" "$n" "$seed" "$threads" "$wall" "${user:-NA}" "${sys:-NA}" "${rss:-NA}" "$code" "$(date '+%F %T')" \
+        >> "$tsv"
+    rm -f "$tmp" "$tmp.err"
+}
+
+# done_row <tsv> <stage> <tool> <n> <seed>: a successful row for this cell exists already
+done_row() {
+    local tsv=$1 stage=$2 tool=$3 n=$4 seed=$5
+    [ -f "$tsv" ] || return 1
+    awk -F'\t' -v s="$stage" -v t="$tool" -v n="$n" -v d="$seed" \
+        '$1==s && $2==t && $3==n && $4==d && $10==0 {found=1} END{exit !found}' "$tsv"
+}
+
+header_align() {
+    [ -s "$ALIGN_TSV" ] || printf 'stage\ttool\tn\tseed\tthreads\twall_s\tuser_s\tsys_s\tmax_rss_kb\texit\tdate\n' > "$ALIGN_TSV"
+}
+header_tree() {
+    [ -s "$TREE_TSV" ] || printf 'stage\ttool\tn\tseed\tthreads\twall_s\tuser_s\tsys_s\tmax_rss_kb\texit\tdate\n' > "$TREE_TSV"
+}
+
+# ---------------------------------------------------------------------------
+
+stage_preflight() {
+    log "config: $CONFIG"
+    log "OUT=$OUT"
+    [ -f "$REF_FASTA" ] || die "REF_FASTA not found: $REF_FASTA"
+    local reflen
+    reflen=$(grep -v '^>' "$REF_FASTA" | tr -d '\n\r' | wc -c | tr -d ' ')
+    log "reference: $REF_FASTA ($reflen bases)"
+    if [ -n "$POOL_FASTA" ]; then
+        [ -f "$POOL_FASTA" ] || die "POOL_FASTA not found: $POOL_FASTA"
+        log "pool source: $POOL_FASTA"
+    else
+        log "POOL_FASTA is not set: bench-pool will not run"
+    fi
+    if [ -n "$GNU_TIME" ]; then log "GNU time: $GNU_TIME (peak RSS recorded)"
+    else log "no GNU time found: wall-clock only, no peak RSS"; fi
+    echo
+    printf '%-12s %-8s %s\n' tool present path
+    for t in "$SEQTK" "$MAFFT" "$NEXTCLADE" "$FAMSA" "$FASTTREE" "$RAXML_NG" "$IQTREE" zstd; do
+        if have "$t"; then printf '%-12s %-8s %s\n' "$t" yes "$(command -v "$t")"
+        else printf '%-12s %-8s %s\n' "$t" NO -; fi
+    done
+    echo
+    log "aligners that bench-align will use: $(aligners | tr '\n' ' ')"
+    log "tree builders that bench-tree will use: $(tree_builders | tr '\n' ' ')"
+}
+
+aligners() {
+    have "$MAFFT" && echo mafft-addfragments
+    have "$NEXTCLADE" && echo nextclade
+    have "$FAMSA" && echo famsa-denovo
+}
+
+tree_builders() {
+    have "$FASTTREE" && echo fasttree
+    have "$RAXML_NG" && echo raxml-ng
+    have "$IQTREE" && echo iqtree
+}
+
+stage_bench_pool() {
+    [ -n "$POOL_FASTA" ] || die "set POOL_FASTA in the config"
+    have "$SEQTK" || die "seqtk not found (set SEQTK)"
+    mkdir -p "$(dirname "$POOL")"
+    if [ -s "$POOL" ]; then
+        log "pool exists: $POOL ($(grep -c '^>' "$POOL") sequences); delete it to rebuild"
+        return
+    fi
+    log "building the working pool from $POOL_FASTA (min length $BENCH_MIN_LEN, max N fraction $BENCH_MAX_AMBIG)"
+    local cat_cmd
+    case "$POOL_FASTA" in
+        *.zst) have zstdcat || die "zstdcat not found"; cat_cmd="zstdcat" ;;
+        *.gz)  cat_cmd="gzip -dc" ;;
+        *)     cat_cmd="cat" ;;
+    esac
+    # SIGPIPE from the decompressor when --limit stops the reader early is expected
+    $cat_cmd "$POOL_FASTA" 2>/dev/null | "$PYTHON" "$HERE/filter_pool.py" \
+        --min-length "$BENCH_MIN_LEN" --max-ambig "$BENCH_MAX_AMBIG" --limit "$BENCH_POOL_LIMIT" \
+        --out "$POOL" --report "$BENCH/pool/pool_report.txt" || true
+    [ -s "$POOL" ] || die "the pool is empty: check POOL_FASTA and the filters"
+    log "pool: $(grep -c '^>' "$POOL") sequences -> $POOL"
+    cat "$BENCH/pool/pool_report.txt" >&2
+}
+
+stage_bench_draw() {
+    [ -s "$POOL" ] || die "no pool yet: run bench-pool"
+    have "$SEQTK" || die "seqtk not found (set SEQTK)"
+    mkdir -p "$DRAWS"
+    local total; total=$(grep -c '^>' "$POOL")
+    for n in $BENCH_NS; do
+        [ "$n" -le "$total" ] || { log "skip N=$n: the pool has only $total sequences"; continue; }
+        for seed in $BENCH_SEEDS; do
+            local f=$DRAWS/draw_n${n}_s${seed}.fasta
+            if [ -s "$f" ]; then log "draw exists: $(basename "$f")"; continue; fi
+            "$SEQTK" sample -s"$seed" "$POOL" "$n" > "$f.part"
+            mv "$f.part" "$f"
+            log "draw N=$n seed=$seed -> $(grep -c '^>' "$f") sequences"
+        done
+    done
+}
+
+# One reference-guided alignment per draw is also the input of bench-tree.
+align_out() { echo "$ALIGN/aln_${1}_n${2}_s${3}.fasta"; }
+
+stage_bench_align() {
+    local ns=${*:-$BENCH_NS}
+    mkdir -p "$ALIGN"; header_align
+    for n in $ns; do
+        for seed in $BENCH_SEEDS; do
+            local draw=$DRAWS/draw_n${n}_s${seed}.fasta
+            [ -s "$draw" ] || { log "no draw for N=$n seed=$seed (run bench-draw)"; continue; }
+            for tool in $(aligners); do
+                if done_row "$ALIGN_TSV" align "$tool" "$n" "$seed"; then
+                    log "done already: align $tool N=$n seed=$seed"; continue
+                fi
+                local out; out=$(align_out "$tool" "$n" "$seed")
+                log "align $tool N=$n seed=$seed (threads $BENCH_THREADS)"
+                case $tool in
+                    mafft-addfragments)
+                        # reference-guided: keeps the reference's coordinates, drops insertions
+                        run_timed "$ALIGN_TSV" align "$tool" "$n" "$seed" "$BENCH_THREADS" -- \
+                            sh -c "'$MAFFT' --thread $BENCH_THREADS --6merpair --keeplength --addfragments '$draw' '$REF_FASTA' > '$out'"
+                        ;;
+                    nextclade)
+                        run_timed "$ALIGN_TSV" align "$tool" "$n" "$seed" "$BENCH_THREADS" -- \
+                            "$NEXTCLADE" run --jobs "$BENCH_THREADS" --input-ref "$REF_FASTA" \
+                                --output-fasta "$out" --silent "$draw"
+                        ;;
+                    famsa-denovo)
+                        # de novo, for the cost comparison only: its columns are not the reference's
+                        run_timed "$ALIGN_TSV" align "$tool" "$n" "$seed" "$BENCH_THREADS" -- \
+                            "$FAMSA" -t "$BENCH_THREADS" "$draw" "$out"
+                        ;;
+                esac
+                [ -s "$out" ] && check_alignment "$tool" "$out"
+            done
+        done
+    done
+    log "wrote $ALIGN_TSV"
+}
+
+# Reference-guided output must keep the reference's length; report what we got either way.
+check_alignment() {
+    local tool=$1 f=$2
+    local reflen cols nseq
+    reflen=$(grep -v '^>' "$REF_FASTA" | tr -d '\n\r' | wc -c | tr -d ' ')
+    cols=$("$PYTHON" -c "
+import sys
+f=open(sys.argv[1]); n=0; L=None; cur=0
+for line in f:
+    if line.startswith('>'):
+        if L is None and n: L=cur
+        n+=1; cur=0
+    else: cur+=len(line.strip())
+print(L if L is not None else cur)" "$f")
+    nseq=$(grep -c '^>' "$f")
+    case $tool in
+        mafft-addfragments|nextclade)
+            if [ "$cols" != "$reflen" ]; then
+                log "WARNING: $tool output has $cols columns, reference has $reflen"
+            else
+                log "  $tool: $nseq sequences, $cols columns (reference coordinates kept)"
+            fi ;;
+        *) log "  $tool: $nseq sequences, $cols columns (de novo coordinates)" ;;
+    esac
+}
+
+stage_bench_tree() {
+    local ns=${*:-$BENCH_NS}
+    mkdir -p "$TREES"; header_tree
+    for n in $ns; do
+        for seed in $BENCH_SEEDS; do
+            # trees are built from the reference-guided alignment (mafft first, nextclade otherwise)
+            local aln=""
+            for t in mafft-addfragments nextclade; do
+                local cand; cand=$(align_out "$t" "$n" "$seed")
+                [ -s "$cand" ] && { aln=$cand; break; }
+            done
+            [ -n "$aln" ] || { log "no reference-guided alignment for N=$n seed=$seed (run bench-align)"; continue; }
+            for tool in $(tree_builders); do
+                if [ "$tool" = raxml-ng ] && [ "$n" -gt "$BENCH_RAXML_MAX_N" ] && [ "$BENCH_FORCE_RAXML" != 1 ]; then
+                    log "skip raxml-ng at N=$n (> BENCH_RAXML_MAX_N=$BENCH_RAXML_MAX_N; set BENCH_FORCE_RAXML=1 to run it)"
+                    continue
+                fi
+                if done_row "$TREE_TSV" tree "$tool" "$n" "$seed"; then
+                    log "done already: tree $tool N=$n seed=$seed"; continue
+                fi
+                local pre=$TREES/tree_${tool}_n${n}_s${seed}
+                log "tree $tool N=$n seed=$seed (threads $BENCH_THREADS)"
+                case $tool in
+                    fasttree)
+                        run_timed "$TREE_TSV" tree "$tool" "$n" "$seed" 1 -- \
+                            sh -c "'$FASTTREE' -nt -gtr '$aln' > '$pre.nwk'" ;;
+                    raxml-ng)
+                        rm -f "$pre".raxml.*
+                        run_timed "$TREE_TSV" tree "$tool" "$n" "$seed" "$BENCH_THREADS" -- \
+                            "$RAXML_NG" --search --msa "$aln" --model GTR+G --tree pars{1} \
+                                --threads "$BENCH_THREADS" --seed "$seed" --prefix "$pre" --redo ;;
+                    iqtree)
+                        run_timed "$TREE_TSV" tree "$tool" "$n" "$seed" "$BENCH_THREADS" -- \
+                            "$IQTREE" -s "$aln" -m GTR+G -T "$BENCH_THREADS" -seed "$seed" -pre "$pre" -fast -quiet ;;
+                esac
+            done
+        done
+    done
+    log "wrote $TREE_TSV"
+}
+
+stage_bench_table() {
+    [ -s "$ALIGN_TSV" ] || die "no $ALIGN_TSV yet"
+    "$PYTHON" "$HERE/bench_table.py" --align "$ALIGN_TSV" --tree "$TREE_TSV" \
+        --out "$BENCH/cost_table.tsv"
+    log "wrote $BENCH/cost_table.tsv"
+    cat "$BENCH/cost_table.tsv"
+}
+
+# ---------------------------------------------------------------------------
+
+usage() { sed -n '2,20p' "$0" >&2; exit 2; }
+
+[ $# -ge 1 ] || usage
+stage=$1; shift
+mkdir -p "$BENCH"
+case $stage in
+    preflight)    stage_preflight ;;
+    bench-pool)   stage_bench_pool ;;
+    bench-draw)   stage_bench_draw ;;
+    bench-align)  stage_bench_align "$@" ;;
+    bench-tree)   stage_bench_tree "$@" ;;
+    bench-table)  stage_bench_table ;;
+    *)            echo "unknown stage: $stage" >&2; usage ;;
+esac

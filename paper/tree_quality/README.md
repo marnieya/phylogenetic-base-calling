@@ -1,0 +1,75 @@
+# Tree quality and cost (revision of the 2026 preprint)
+
+Reviewer items: R1.5, R1.22, R2.2, R2.3, R2.4, R3.1, R3.2, R3.9, R3.10.
+
+Two questions in one experiment:
+
+1. **Does the quality and representativeness of the reference tree change the calls?** Instead of adding another
+   virus, SARS-CoV-2 is subsampled: smaller reference sets (a stand-in for sparse sampling) and, for each clade
+   group of our samples, three ways of representing that group in the reference.
+2. **What does the method cost?** Every stage is timed and its peak memory recorded, at each reference size, so the
+   response can state the one-off cost (alignment, tree, database) separately from the per-sample cost
+   (placement, calling).
+
+Everything is written under `$OUT`. **No sequence data, subset, alignment, tree or database belongs in this
+repository** — only the scripts.
+
+## Status
+
+- **Benchmark stages: usable.** `preflight`, `bench-pool`, `bench-draw`, `bench-align`, `bench-tree`, `bench-table`.
+- **Clade-scheme stages: not written yet.** They wait on the fact-finding (which of our samples' clades are
+  represented in the reference at all); see the data dir, `preprint_revisions/analysis_outcomes.md`.
+
+## Benchmark
+
+```sh
+cp config.example.sh config.sh    # edit OUT, REF_FASTA, POOL_FASTA
+./run.sh preflight                # which aligners and tree builders are usable here
+./run.sh bench-pool               # working pool: long enough, not too ambiguous, unique ids
+./run.sh bench-draw               # deterministic draws (seqtk sample -s<seed>) at each N
+./run.sh bench-align              # each aligner on each draw
+./run.sh bench-tree               # each tree builder on the reference-guided alignments
+./run.sh bench-table              # one cost table per stage, tool and N
+```
+
+Stages can be rerun: a draw that exists is kept, and a cell with a successful row in the TSV is skipped.
+`BENCH_POOL_LIMIT=20000` builds a trial pool quickly instead of reading the whole source.
+
+### Aligners
+
+- `mafft-addfragments`: `mafft --6merpair --keeplength --addfragments <draw> <ref>` — reference-guided, so the
+  output keeps the reference's coordinates (29,903 columns) and insertions relative to it are dropped. This is
+  what the priors, `error_estimate` and the calls assume, so it is the path the experiment uses. Its output
+  includes the reference sequence itself (N+1 records), which the tree stage needs for rooting.
+- `nextclade`: `nextclade run --input-ref <ref>` — also reference-guided and much faster; same column count,
+  reference not included in the output. With `-d sars-cov-2` it also assigns Pango lineage and Nextstrain clade,
+  which the later clade-scheme stages need.
+- `famsa-denovo`: de novo, **for the cost comparison only**. Its columns are not the reference's, so its output
+  is not used for calling. It stands in for the de novo path the production database was built with, whose cost
+  grows faster than the reference-guided one; without it the cost table would understate what rebuilding a
+  reference actually takes.
+
+### Tree builders
+
+`fasttree` (`FastTree -nt -gtr`), `raxml-ng` (`--search --model GTR+G --tree pars{1}`), optionally `iqtree`
+(`-fast`). raxml-ng is the expensive stage and is skipped above `BENCH_RAXML_MAX_N` (default 1,000) unless
+`BENCH_FORCE_RAXML=1`; run the benchmark first and decide from its numbers where to cap it.
+
+### First numbers (laptop, 4 threads, trial pool of 20,000 open GenBank sequences)
+
+| tool | N=100 | N=500 | per 1,000 sequences |
+|---|---|---|---|
+| mafft --addfragments | 4.6 s | 16.7 s | ~33 s |
+| nextclade | 0.8 s | 2.7 s | ~5 s |
+
+Both are near-linear in N, so alignment is not the bottleneck at these sizes — tree inference is. These are
+laptop numbers for sanity only; the numbers for the response come from the cluster run.
+
+## Notes
+
+- The benchmark pool can be the Nextstrain **open** (GenBank) bulk download, which is unrestricted and lets
+  reviewers reproduce the cost numbers. The paper's own reference database is the GISAID MSA of 2023-08-14;
+  where the two differ, the response has to say which was used for what.
+- Peak memory needs GNU `time` (`/usr/bin/time -v`); without it the TSV still records wall-clock time.
+- The production (Bridges-2) numbers for the full database are measured separately with `sacct` on the recorded
+  job ids, not here.

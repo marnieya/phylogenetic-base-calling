@@ -19,3 +19,6 @@ src/error_estimate/error_estimate
 
 # revision re-runs: local settings
 paper/revision_reruns/config.sh
+
+# tree-quality experiment: local settings
+paper/tree_quality/config.sh
