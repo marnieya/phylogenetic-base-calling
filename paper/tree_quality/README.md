@@ -17,8 +17,36 @@ repository** — only the scripts.
 ## Status
 
 - **Benchmark stages: usable.** `preflight`, `bench-pool`, `bench-draw`, `bench-align`, `bench-tree`, `bench-table`.
-- **Clade-scheme stages: not written yet.** They wait on the fact-finding (which of our samples' clades are
-  represented in the reference at all); see the data dir, `preprint_revisions/analysis_outcomes.md`.
+- **Metadata index: usable.** `meta-header`, `subset-index`.
+- **Subset selection onwards: not written yet** (selection, sequence extraction, one alignment, slicing,
+  tronko-build, tronko-assign, calls, figures).
+
+## The experiment (settled 2026-12-24)
+
+The samples are the 65 Omicron runs. Two factors, plus the tree builder:
+
+- **reference size N**: 100, 500, 1,000, 5,000.
+- **Omicron representation**: all 34 of our lineages present / exactly one Omicron sequence (not one of ours) /
+  no Omicron at all. **In every case the rest of the reference is non-Omicron**, in equal parts Alpha, Beta,
+  Gamma and Delta, so the three levels differ only in how much of Omicron the reference holds.
+- **tree builder**: FastTree and RAxML for each subset.
+
+3 x 4 x 2 = 24 databases. One pool is aligned once and every subset is sliced from it, so all cells share the
+reference's coordinates. Calls at 5x, with depth and PP threshold as parameters.
+
+The reviewers' "what if the clade is absent" case is not built as a condition: the paper's real data already is
+that case (64 of the 81 samples were collected after the reference was built), which the response states instead.
+
+## Metadata index
+
+```sh
+./run.sh meta-header     # the metadata table's columns (they differ between releases)
+./run.sh subset-index    # one pass over the metadata: candidates per group; no sequences are read
+```
+
+Groups: `our_<lineage>` (one per lineage of our samples), `omicron_other`, `alpha`, `beta`, `gamma`, `delta`, and
+`other` (counted, not kept). The counts decide what is feasible: a quarter of N=5,000 from Beta and a quarter
+from Gamma is the tightest requirement, since both are rare in GenBank-derived pools.
 
 ## Benchmark
 
