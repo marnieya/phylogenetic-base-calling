@@ -30,3 +30,14 @@ PYTHON=python3
 # FASTTREE=FastTree
 # RAXML_NG=raxml-ng
 # IQTREE=iqtree2
+
+# --- subsets -------------------------------------------------------------
+# The pool's metadata table (.tsv, .tsv.gz or .tsv.zst): strain/accession, date, Pango lineage,
+# Nextstrain clade. Run `./run.sh meta-header` first if you are not sure of its columns.
+# METADATA_TSV=/space/s1/marniella/stochastic-mutation-mapping/usher_tree/public-2026-03-16.metadata.tsv
+
+# One Pango lineage per line: the Omicron lineages of our samples (34 of them). Kept outside the
+# repository with the rest of the sample-derived files.
+# OUR_LINEAGES=/path/to/omicron_lineages.txt
+
+# INDEX_MAX_PER_GROUP=200000        # candidates kept per group

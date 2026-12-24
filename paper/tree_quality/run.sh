@@ -11,9 +11,11 @@
 #   bench-align [N..]         time and measure each aligner on each draw (wall, CPU, peak RSS) -> bench_align.tsv
 #   bench-tree [N..]          time and measure each tree builder on the reference-guided alignments -> bench_tree.tsv
 #   bench-table               the two TSVs as one cost table per stage, N and tool (for the response letter)
+#   meta-header               print the metadata table's column names and stop (they differ between releases)
+#   subset-index              index the metadata into the groups the subsets are drawn from, and count them
 #
-# Later stages (subsets by clade and scheme, tronko-build, tronko-assign, calls, figures) are added once the
-# fact-finding settles which schemes are achievable; see README.md.
+# Later stages (subset selection, sequence extraction, one alignment, slicing, tronko-build, tronko-assign,
+# calls, figures) follow; see README.md.
 #
 # Nothing here writes into the preprint's results. Everything is written under $OUT.
 # No sequence data belongs in this repository: the pool, draws, alignments and trees stay under $OUT.
@@ -36,6 +38,9 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${OUT:?set OUT in the config}"
 : "${REF_FASTA:?set REF_FASTA in the config}"
 : "${POOL_FASTA:=}"                      # unaligned sequences (.fasta, .fasta.gz or .fasta.zst)
+: "${METADATA_TSV:=}"                    # the pool's metadata table (.tsv, .tsv.gz or .tsv.zst)
+: "${OUR_LINEAGES:=}"                    # one Pango lineage per line: the Omicron lineages of our samples
+: "${INDEX_MAX_PER_GROUP:=200000}"       # candidates kept per group when indexing the metadata
 
 : "${BENCH_NS:=100 500 1000 5000}"
 : "${BENCH_SEEDS:=1}"                    # one draw per N and seed
@@ -56,6 +61,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${IQTREE:=iqtree2}"
 
 BENCH=$OUT/tree_quality/bench
+INDEX=$OUT/tree_quality/index
 POOL=$BENCH/pool/pool.fasta
 DRAWS=$BENCH/draws
 ALIGN=$BENCH/align
@@ -311,8 +317,39 @@ stage_bench_table() {
 }
 
 # ---------------------------------------------------------------------------
+# Subsets: which sequences each reference is built from.
+#
+#   our_<lineage>   the 34 Omicron lineages of our samples, one group each
+#   omicron_other   Omicron outside those lineages (the "one Omicron sequence" subsets draw from here)
+#   alpha/beta/gamma/delta   the backbone every subset is filled up with, in equal parts
+#
+# The three representation levels (user, 2026-12-24): all our lineages present / one Omicron sequence /
+# no Omicron at all. In every case the remaining slots are non-Omicron, so the three differ only in how
+# much of Omicron the reference contains.
 
-usage() { sed -n '2,20p' "$0" >&2; exit 2; }
+stage_meta_header() {
+    [ -n "$METADATA_TSV" ] || die "set METADATA_TSV in the config"
+    [ -f "$METADATA_TSV" ] || die "METADATA_TSV not found: $METADATA_TSV"
+    "$PYTHON" "$HERE/metadata_index.py" --metadata "$METADATA_TSV" \
+        --our-lineages /dev/null --out /dev/null --show-header
+}
+
+stage_subset_index() {
+    [ -n "$METADATA_TSV" ] || die "set METADATA_TSV in the config"
+    [ -f "$METADATA_TSV" ] || die "METADATA_TSV not found: $METADATA_TSV"
+    [ -n "$OUR_LINEAGES" ] || die "set OUR_LINEAGES in the config (one Pango lineage per line)"
+    [ -f "$OUR_LINEAGES" ] || die "OUR_LINEAGES not found: $OUR_LINEAGES"
+    mkdir -p "$INDEX"
+    log "indexing $METADATA_TSV (one pass; metadata only, no sequences)"
+    "$PYTHON" "$HERE/metadata_index.py" --metadata "$METADATA_TSV" \
+        --our-lineages "$OUR_LINEAGES" --out "$INDEX" --max-per-group "$INDEX_MAX_PER_GROUP"
+    log "wrote $INDEX/group_counts.tsv and the per-group candidate lists"
+    log "check before going on: can beta and gamma fill a quarter of N=5000 each?"
+}
+
+# ---------------------------------------------------------------------------
+
+usage() { sed -n '2,22p' "$0" >&2; exit 2; }
 
 [ $# -ge 1 ] || usage
 stage=$1; shift
@@ -324,5 +361,7 @@ case $stage in
     bench-align)  stage_bench_align "$@" ;;
     bench-tree)   stage_bench_tree "$@" ;;
     bench-table)  stage_bench_table ;;
+    meta-header)  stage_meta_header ;;
+    subset-index) stage_subset_index ;;
     *)            echo "unknown stage: $stage" >&2; usage ;;
 esac
