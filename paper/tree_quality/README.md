@@ -19,8 +19,41 @@ repository** — only the scripts.
 - **Benchmark stages: usable.** `preflight`, `bench-pool`, `bench-draw`, `bench-align`, `bench-tree`, `bench-table`.
 - **Metadata index, subset selection and their alignments: usable.** `meta-header`, `pool-ids`,
   `subset-index`, `subset-select`, `subset-extract`, `subset-align`, `subset-slice`.
+- **R3.2 distances: usable.** `r32-candidates`, `r32-align`, `r32-nearest`.
 - **From tree building onwards: not written yet** (trees per subset, tronko-build, tronko-assign, calls,
-  figures).
+  figures), and blocked: see "The tronko problem" below.
+
+## R3.2: how far our samples are from what the reference could have held
+
+```sh
+./run.sh r32-candidates   # pool sequences collected before the cutoff, up to R32_PER_LINEAGE per lineage
+./run.sh r32-align        # our ground-truth genomes and those candidates, in one alignment
+./run.sh r32-nearest      # per sample: nearest candidate, distance, the sites that differ
+```
+
+No tronko is involved, so this runs today. The reviewers ask for the distance from each sample to the closest
+haplotype in the reference database; the database's MSA is not in hand, so the stand-in is every pool sequence
+**collected before the database's cutoff** — if nothing deposited by then matches a sample, the database did not
+hold it either, whatever it happened to include. The write-up has to say that plainly.
+
+Positions count only where both sequences have an unambiguous base, and `nearest.tsv` reports how many positions
+were compared next to every distance. `distinguishing_sites.tsv` lists the positions that separate each sample
+from its nearest neighbour: that is the input for the third part of R3.2, the accuracy with which those
+mutations are recovered, which is a filter over the existing call files
+(`sample,pos,n_reads,GT,SA,PR,LL,PP,...`).
+
+## The tronko problem
+
+Public tronko (github.com/lpipes/tronko) builds databases and assigns reads, but `tronko-assign` outputs an
+assignment table only — `Readname, Taxonomic_Path, Score, Forward_Mismatch, Reverse_Mismatch, Tree_Number,
+Node_Number`. **It emits no per-site posterior probabilities**, which is what the base caller needs. Those come
+from the lab's `big_tronko` build and its `print-PP`, which is not public. Whether `big_tronko` can place
+against a database built by public `tronko-build` is unverified, and that question gates every stage from
+tronko-build onwards. Everything before it (subsets, alignments, trees, and all of R3.2) is unaffected.
+
+`tronko-build -l -t <rooted Newick> -m <MSA, one line per sequence> -x <taxonomy> -d <existing dir>` writes
+`reference_tree.txt`; the taxonomy is `header<TAB>domain;phylum;class;order;family;genus;species`, the three
+files must use identical names, and the tree must be rooted (the lab's earlier RAxML tree is not).
 
 ## The experiment (settled 2026-12-24)
 

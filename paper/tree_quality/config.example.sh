@@ -44,3 +44,11 @@ PYTHON=python3
 # SCHEMES="all one none"            # Omicron representation levels; subsets use BENCH_NS and BENCH_SEEDS
 # INDEX_MAX_PER_GROUP=50000         # candidates kept per group (uniform random sample of the group)
 # INDEX_SEED=1                      # seed of that sample
+
+# --- R3.2 distances ------------------------------------------------------
+# One run id per line: the Omicron samples. Kept outside the repository.
+# R32_SAMPLES=/path/to/omicron_samples.txt
+# Holds <run>_files/<run>.fasta, the full-depth ground truth (the preprint's results folder).
+# R32_GT_DIR=/path/to/phylogenetic-base-calling/sra_raw_read_results_bed_dupest
+# R32_CUTOFF=2023-08-14             # the reference database's date
+# R32_PER_LINEAGE=200               # candidates kept per lineage

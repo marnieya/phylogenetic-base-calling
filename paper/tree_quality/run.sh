@@ -19,6 +19,11 @@
 #   subset-align              align that union against the reference once (reference coordinates kept)
 #   subset-slice              cut each subset's alignment out of it, reference first
 #
+# R3.2 (how far our samples are from the sequences the reference could have held), no tronko needed:
+#   r32-candidates            the pool's sequences collected before the database's cutoff, by lineage
+#   r32-align                 our samples' ground truth and those candidates, aligned together
+#   r32-nearest               per sample: the closest candidate, the distance, the sites that differ
+#
 # Later stages (subset selection, sequence extraction, one alignment, slicing, tronko-build, tronko-assign,
 # calls, figures) follow; see README.md.
 #
@@ -49,6 +54,12 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${INDEX_SEED:=1}"                     # seed of that sample
 : "${SCHEMES:=all one none}"             # Omicron representation: all our lineages / one sequence / none
 
+# R3.2
+: "${R32_SAMPLES:=}"                     # one run id per line (the 65 Omicron runs)
+: "${R32_GT_DIR:=}"                      # holds <run>_files/<run>.fasta: the full-depth ground truth
+: "${R32_CUTOFF:=2023-08-14}"            # the reference database's date
+: "${R32_PER_LINEAGE:=200}"              # candidates kept per lineage
+
 : "${BENCH_NS:=100 500 1000 5000}"
 : "${BENCH_SEEDS:=1}"                    # one draw per N and seed
 : "${BENCH_THREADS:=4}"
@@ -75,6 +86,7 @@ SUBSETS=$OUT/tree_quality/subsets
 POOL_IDS=$OUT/tree_quality/pool_ids.txt
 UNION=$OUT/tree_quality/union
 SLICES=$OUT/tree_quality/alignments
+R32=$OUT/tree_quality/r32
 POOL=$BENCH/pool/pool.fasta
 DRAWS=$BENCH/draws
 ALIGN=$BENCH/align
@@ -407,6 +419,74 @@ stage_subset_slice() {
     log "wrote $SLICES (one alignment per subset, plus slices_summary.tsv)"
 }
 
+stage_r32_candidates() {
+    [ -s "$INDEX/group_counts.tsv" ] || die "no index yet: run subset-index"
+    mkdir -p "$R32/ids"
+    "$PYTHON" "$HERE/r32_candidates.py" --index "$INDEX" --out "$R32/ids" \
+        --cutoff "$R32_CUTOFF" --per-lineage "$R32_PER_LINEAGE" --seed "$INDEX_SEED"
+}
+
+# Our ground-truth genomes and the reference-era candidates go through one alignment, so the distances
+# between them are not an artefact of two different alignments.
+stage_r32_align() {
+    [ -s "$R32/ids/subset_r32_candidates.tsv" ] || die "no candidates yet: run r32-candidates"
+    [ -n "$R32_SAMPLES" ] || die "set R32_SAMPLES in the config (one run id per line)"
+    [ -f "$R32_SAMPLES" ] || die "R32_SAMPLES not found: $R32_SAMPLES"
+    [ -n "$R32_GT_DIR" ] || die "set R32_GT_DIR in the config"
+    have "$MAFFT" || die "mafft not found (set MAFFT)"
+    mkdir -p "$R32"
+
+    if [ ! -s "$R32/candidates.fasta" ]; then
+        "$PYTHON" "$HERE/extract_sequences.py" --subsets "$R32/ids" --pool "$POOL_FASTA" \
+            --out "$R32/candidates.fasta.part" --report "$R32/extract_report.txt"
+        mv "$R32/candidates.fasta.part" "$R32/candidates.fasta"
+    fi
+
+    # the ground truth of each sample, renamed to the run id
+    if [ ! -s "$R32/samples_gt.fasta" ]; then
+        : > "$R32/samples_gt.fasta.part"
+        local run gt found=0 absent=0
+        while read -r run; do
+            [ -n "$run" ] || continue
+            gt=$R32_GT_DIR/${run}_files/${run}.fasta
+            if [ -s "$gt" ]; then
+                { printf '>%s\n' "$run"; grep -v '^>' "$gt" | tr -d '\n\r'; printf '\n'; } \
+                    >> "$R32/samples_gt.fasta.part"
+                found=$((found + 1))
+            else
+                log "WARNING: no ground truth for $run at $gt"
+                absent=$((absent + 1))
+            fi
+        done < "$R32_SAMPLES"
+        mv "$R32/samples_gt.fasta.part" "$R32/samples_gt.fasta"
+        log "ground truth: $found found, $absent missing"
+    fi
+
+    local out=$R32/r32_aln.fasta
+    if [ -s "$out" ]; then
+        log "alignment exists: $out; delete it to rebuild"
+        return
+    fi
+    cat "$R32/samples_gt.fasta" "$R32/candidates.fasta" > "$R32/to_align.fasta"
+    log "aligning $(grep -c '^>' "$R32/to_align.fasta") sequences (threads $BENCH_THREADS)"
+    mkdir -p "$BENCH"; header_align
+    local n; n=$(grep -c '^>' "$R32/to_align.fasta")
+    run_timed "$ALIGN_TSV" align-r32 mafft-addfragments "$n" 0 "$BENCH_THREADS" -- \
+        sh -c "'$MAFFT' --thread $BENCH_THREADS --6merpair --keeplength --addfragments \
+               '$R32/to_align.fasta' '$REF_FASTA' > '$out.part'"
+    [ -s "$out.part" ] || die "mafft produced nothing; see the row in $ALIGN_TSV"
+    mv "$out.part" "$out"
+    check_alignment mafft-addfragments "$out"
+}
+
+stage_r32_nearest() {
+    [ -s "$R32/r32_aln.fasta" ] || die "no alignment yet: run r32-align"
+    "$PYTHON" "$HERE/r32_nearest.py" --alignment "$R32/r32_aln.fasta" \
+        --samples "$R32_SAMPLES" --reference "$REF_FASTA" \
+        --candidate-metadata "$R32/ids/subset_r32_candidates.tsv" --out "$R32/out"
+    log "wrote $R32/out (nearest.tsv, distinguishing_sites.tsv, nearest_report.txt)"
+}
+
 stage_pool_ids() {
     [ -n "$POOL_FASTA" ] || die "set POOL_FASTA in the config"
     [ -f "$POOL_FASTA" ] || die "POOL_FASTA not found: $POOL_FASTA"
@@ -470,5 +550,8 @@ case $stage in
     subset-extract) stage_subset_extract ;;
     subset-align) stage_subset_align ;;
     subset-slice) stage_subset_slice ;;
+    r32-candidates) stage_r32_candidates ;;
+    r32-align)    stage_r32_align ;;
+    r32-nearest)  stage_r32_nearest ;;
     *)            echo "unknown stage: $stage" >&2; usage ;;
 esac
