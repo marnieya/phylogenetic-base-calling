@@ -42,3 +42,5 @@ PYTHON=python3
 
 # INDEX_MAX_PER_GROUP=200000        # candidates kept per group
 # SCHEMES="all one none"            # Omicron representation levels; subsets use BENCH_NS and BENCH_SEEDS
+# INDEX_MAX_PER_GROUP=50000         # candidates kept per group (uniform random sample of the group)
+# INDEX_SEED=1                      # seed of that sample

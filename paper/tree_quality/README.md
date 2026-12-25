@@ -41,8 +41,17 @@ that case (64 of the 81 samples were collected after the reference was built), w
 
 ```sh
 ./run.sh meta-header     # the metadata table's columns (they differ between releases)
+./run.sh pool-ids        # the ids the pool holds, one per line (one pass over the pool)
 ./run.sh subset-index    # one pass over the metadata: candidates per group; no sequences are read
 ```
+
+Run `pool-ids` first: the metadata release and the pool are different snapshots, so a record in the metadata is
+not necessarily a sequence we have. With the id file present, `subset-index` keeps only records the pool holds
+and reports the rest as `not_in_pool`; without it, it says so and indexes everything.
+
+A group with more records than `INDEX_MAX_PER_GROUP` (default 50,000) is **sampled uniformly at random**, not
+truncated: metadata files are ordered by name or accession, so keeping the first N would choose by country and
+submitter. `group_counts.tsv` reports both what was kept and how big the group was.
 
 Groups: `our_<lineage>` (one per lineage of our samples), `omicron_other`, `alpha`, `beta`, `gamma`, `delta`, and
 `other` (counted, not kept). The counts decide what is feasible: a quarter of N=5,000 from Beta and a quarter

@@ -12,6 +12,7 @@
 #   bench-tree [N..]          time and measure each tree builder on the reference-guided alignments -> bench_tree.tsv
 #   bench-table               the two TSVs as one cost table per stage, N and tool (for the response letter)
 #   meta-header               print the metadata table's column names and stop (they differ between releases)
+#   pool-ids                  the ids the pool holds, one per line (so subsets only name sequences we have)
 #   subset-index              index the metadata into the groups the subsets are drawn from, and count them
 #   subset-select             choose the sequences of every subset (scheme x N x seed) from those groups
 #
@@ -41,7 +42,8 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${POOL_FASTA:=}"                      # unaligned sequences (.fasta, .fasta.gz or .fasta.zst)
 : "${METADATA_TSV:=}"                    # the pool's metadata table (.tsv, .tsv.gz or .tsv.zst)
 : "${OUR_LINEAGES:=}"                    # one Pango lineage per line: the Omicron lineages of our samples
-: "${INDEX_MAX_PER_GROUP:=200000}"       # candidates kept per group when indexing the metadata
+: "${INDEX_MAX_PER_GROUP:=50000}"        # candidates kept per group (a uniform random sample of the group)
+: "${INDEX_SEED:=1}"                     # seed of that sample
 : "${SCHEMES:=all one none}"             # Omicron representation: all our lineages / one sequence / none
 
 : "${BENCH_NS:=100 500 1000 5000}"
@@ -61,10 +63,13 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${FASTTREE:=FastTree}"
 : "${RAXML_NG:=raxml-ng}"
 : "${IQTREE:=iqtree2}"
+: "${TRONKO_BUILD:=tronko-build}"        # public tronko: github.com/lpipes/tronko
+: "${TRONKO_ASSIGN:=tronko-assign}"
 
 BENCH=$OUT/tree_quality/bench
 INDEX=$OUT/tree_quality/index
 SUBSETS=$OUT/tree_quality/subsets
+POOL_IDS=$OUT/tree_quality/pool_ids.txt
 POOL=$BENCH/pool/pool.fasta
 DRAWS=$BENCH/draws
 ALIGN=$BENCH/align
@@ -142,10 +147,18 @@ stage_preflight() {
     else log "no GNU time found: wall-clock only, no peak RSS"; fi
     echo
     printf '%-12s %-8s %s\n' tool present path
-    for t in "$SEQTK" "$MAFFT" "$NEXTCLADE" "$FAMSA" "$FASTTREE" "$RAXML_NG" "$IQTREE" zstd; do
-        if have "$t"; then printf '%-12s %-8s %s\n' "$t" yes "$(command -v "$t")"
-        else printf '%-12s %-8s %s\n' "$t" NO -; fi
+    local missing=""
+    for t in "$SEQTK" "$MAFFT" "$NEXTCLADE" "$FAMSA" "$FASTTREE" "$RAXML_NG" "$IQTREE" \
+             "$TRONKO_BUILD" "$TRONKO_ASSIGN" zstd; do
+        if have "$t"; then printf '%-14s %-8s %s\n' "$t" yes "$(command -v "$t")"
+        else printf '%-14s %-8s %s\n' "$t" NO -; missing="$missing $t"; fi
     done
+    if [ -n "$missing" ]; then
+        echo
+        log "missing:$missing"
+        log "conda packages: conda install -c bioconda fasttree raxml-ng famsa nextclade"
+        log "tronko is built from source: github.com/lpipes/tronko (tronko-build, tronko-assign)"
+    fi
     echo
     log "aligners that bench-align will use: $(aligners | tr '\n' ' ')"
     log "tree builders that bench-tree will use: $(tree_builders | tr '\n' ' ')"
@@ -346,6 +359,26 @@ stage_subset_select() {
     log "wrote $SUBSETS (one id list per subset, plus subsets_summary.tsv and subsets_report.txt)"
 }
 
+stage_pool_ids() {
+    [ -n "$POOL_FASTA" ] || die "set POOL_FASTA in the config"
+    [ -f "$POOL_FASTA" ] || die "POOL_FASTA not found: $POOL_FASTA"
+    mkdir -p "$(dirname "$POOL_IDS")"
+    if [ -s "$POOL_IDS" ]; then
+        log "ids exist: $POOL_IDS ($(wc -l < "$POOL_IDS" | tr -d ' ')); delete it to rebuild"
+        return
+    fi
+    local cat_cmd
+    case "$POOL_FASTA" in
+        *.zst) have zstdcat || die "zstdcat not found"; cat_cmd="zstdcat" ;;
+        *.gz)  cat_cmd="gzip -dc" ;;
+        *)     cat_cmd="cat" ;;
+    esac
+    log "reading the ids of $POOL_FASTA (one pass)"
+    $cat_cmd "$POOL_FASTA" | grep '^>' | sed 's/^>//' | awk '{print $1}' > "$POOL_IDS.part"
+    mv "$POOL_IDS.part" "$POOL_IDS"
+    log "the pool holds $(wc -l < "$POOL_IDS" | tr -d ' ') sequences -> $POOL_IDS"
+}
+
 stage_subset_index() {
     [ -n "$METADATA_TSV" ] || die "set METADATA_TSV in the config"
     [ -f "$METADATA_TSV" ] || die "METADATA_TSV not found: $METADATA_TSV"
@@ -353,8 +386,17 @@ stage_subset_index() {
     [ -f "$OUR_LINEAGES" ] || die "OUR_LINEAGES not found: $OUR_LINEAGES"
     mkdir -p "$INDEX"
     log "indexing $METADATA_TSV (one pass; metadata only, no sequences)"
+    local pool_opt=""
+    if [ -s "$POOL_IDS" ]; then
+        pool_opt="--pool-ids $POOL_IDS"
+        log "candidates restricted to the $(wc -l < "$POOL_IDS" | tr -d ' ') ids the pool holds"
+    else
+        log "NOTE: $POOL_IDS does not exist (run pool-ids first); candidates are not checked against the pool"
+    fi
+    # shellcheck disable=SC2086
     "$PYTHON" "$HERE/metadata_index.py" --metadata "$METADATA_TSV" \
-        --our-lineages "$OUR_LINEAGES" --out "$INDEX" --max-per-group "$INDEX_MAX_PER_GROUP"
+        --our-lineages "$OUR_LINEAGES" --out "$INDEX" \
+        --max-per-group "$INDEX_MAX_PER_GROUP" --seed "$INDEX_SEED" $pool_opt
     log "wrote $INDEX/group_counts.tsv and the per-group candidate lists"
     log "check before going on: can beta and gamma fill a quarter of N=5000 each?"
 }
@@ -374,6 +416,7 @@ case $stage in
     bench-tree)   stage_bench_tree "$@" ;;
     bench-table)  stage_bench_table ;;
     meta-header)  stage_meta_header ;;
+    pool-ids)     stage_pool_ids ;;
     subset-index) stage_subset_index ;;
     subset-select) stage_subset_select ;;
     *)            echo "unknown stage: $stage" >&2; usage ;;
