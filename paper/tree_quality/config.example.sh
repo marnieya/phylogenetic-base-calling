@@ -52,3 +52,8 @@ PYTHON=python3
 # R32_GT_DIR=/path/to/phylogenetic-base-calling/sra_raw_read_results_bed_dupest
 # R32_CUTOFF=2023-08-14             # the reference database's date
 # R32_PER_LINEAGE=200               # candidates kept per lineage
+# The calls to score at those sites: the concatenated "_precise" files from the re-run script
+# (OUT/<dataset>/all_calls_pr_scaling<condition>_precise.txt). Space separated for more than one.
+# R32_CALLS="/path/to/reruns/real_current/all_calls_pr_scalingMLE_precise.txt"
+# R32_SUBSAMPLE=sub5                # which depth to score
+# R32_THRESHOLD_DELTA=1e-5          # PP threshold as 1 - delta

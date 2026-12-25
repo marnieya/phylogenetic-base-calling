@@ -29,6 +29,7 @@ repository** — only the scripts.
 ./run.sh r32-candidates   # pool sequences collected before the cutoff, up to R32_PER_LINEAGE per lineage
 ./run.sh r32-align        # our ground-truth genomes and those candidates, in one alignment
 ./run.sh r32-nearest      # per sample: nearest candidate, distance, the sites that differ
+./run.sh r32-sites [sub5] # accuracy and call rate at those sites, from the calls that already exist
 ```
 
 No tronko is involved, so this runs today. The reviewers ask for the distance from each sample to the closest
@@ -38,9 +39,15 @@ hold it either, whatever it happened to include. The write-up has to say that pl
 
 Positions count only where both sequences have an unambiguous base, and `nearest.tsv` reports how many positions
 were compared next to every distance. `distinguishing_sites.tsv` lists the positions that separate each sample
-from its nearest neighbour: that is the input for the third part of R3.2, the accuracy with which those
-mutations are recovered, which is a filter over the existing call files
-(`sample,pos,n_reads,GT,SA,PR,LL,PP,...`).
+from its nearest neighbour, and `r32-sites` scores exactly those positions in the calls that already exist.
+
+`r32-sites` reports, per sample, accuracy and call rate for SA and for PP **at the distinguishing sites** and
+**over all sites**, so the answer to "are the mutations that make this sample unusual recovered?" is stated
+next to the sample's own baseline rather than against a global average. Calls are compared with the paper's own
+`compare_nucleotides` (IUPAC-aware; a position where either side is N or a gap counts as not called), and the
+PP threshold is applied in log10 space, since `PP_val` in the `_precise` files is log10(probability). The
+threshold defaults to the paper's recommended 1 - 1e-5 and the depth to `sub5`; both are config settings, and
+the depth can also be given as an argument (`./run.sh r32-sites sub1`).
 
 ## The tronko problem
 

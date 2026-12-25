@@ -23,6 +23,7 @@
 #   r32-candidates            the pool's sequences collected before the database's cutoff, by lineage
 #   r32-align                 our samples' ground truth and those candidates, aligned together
 #   r32-nearest               per sample: the closest candidate, the distance, the sites that differ
+#   r32-sites [SUBSAMPLE]     accuracy and call rate at those sites, from the calls that already exist
 #
 # Later stages (subset selection, sequence extraction, one alignment, slicing, tronko-build, tronko-assign,
 # calls, figures) follow; see README.md.
@@ -59,6 +60,9 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${R32_GT_DIR:=}"                      # holds <run>_files/<run>.fasta: the full-depth ground truth
 : "${R32_CUTOFF:=2023-08-14}"            # the reference database's date
 : "${R32_PER_LINEAGE:=200}"              # candidates kept per lineage
+: "${R32_CALLS:=}"                       # the concatenated _precise call files to score (space separated)
+: "${R32_SUBSAMPLE:=sub5}"               # which depth to score
+: "${R32_THRESHOLD_DELTA:=1e-5}"         # PP threshold as 1 - delta (the paper's recommended threshold)
 
 : "${BENCH_NS:=100 500 1000 5000}"
 : "${BENCH_SEEDS:=1}"                    # one draw per N and seed
@@ -487,6 +491,18 @@ stage_r32_nearest() {
     log "wrote $R32/out (nearest.tsv, distinguishing_sites.tsv, nearest_report.txt)"
 }
 
+stage_r32_sites() {
+    local subsample=${1:-$R32_SUBSAMPLE}
+    [ -s "$R32/out/distinguishing_sites.tsv" ] || die "no sites yet: run r32-nearest"
+    [ -n "$R32_CALLS" ] || die "set R32_CALLS in the config (the concatenated _precise call files)"
+    # shellcheck disable=SC2086
+    set -- $R32_CALLS
+    for f in "$@"; do [ -f "$f" ] || die "call file not found: $f"; done
+    "$PYTHON" "$HERE/r32_sites.py" --sites "$R32/out/distinguishing_sites.tsv" \
+        --calls "$@" --subsample "$subsample" --threshold-delta "$R32_THRESHOLD_DELTA" \
+        --out "$R32/out"
+}
+
 stage_pool_ids() {
     [ -n "$POOL_FASTA" ] || die "set POOL_FASTA in the config"
     [ -f "$POOL_FASTA" ] || die "POOL_FASTA not found: $POOL_FASTA"
@@ -553,5 +569,6 @@ case $stage in
     r32-candidates) stage_r32_candidates ;;
     r32-align)    stage_r32_align ;;
     r32-nearest)  stage_r32_nearest ;;
+    r32-sites)    stage_r32_sites "$@" ;;
     *)            echo "unknown stage: $stage" >&2; usage ;;
 esac
