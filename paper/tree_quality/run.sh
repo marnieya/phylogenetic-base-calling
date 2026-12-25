@@ -15,6 +15,9 @@
 #   pool-ids                  the ids the pool holds, one per line (so subsets only name sequences we have)
 #   subset-index              index the metadata into the groups the subsets are drawn from, and count them
 #   subset-select             choose the sequences of every subset (scheme x N x seed) from those groups
+#   subset-extract            pull the union of all subsets' sequences out of the pool, in one pass
+#   subset-align              align that union against the reference once (reference coordinates kept)
+#   subset-slice              cut each subset's alignment out of it, reference first
 #
 # Later stages (subset selection, sequence extraction, one alignment, slicing, tronko-build, tronko-assign,
 # calls, figures) follow; see README.md.
@@ -70,6 +73,8 @@ BENCH=$OUT/tree_quality/bench
 INDEX=$OUT/tree_quality/index
 SUBSETS=$OUT/tree_quality/subsets
 POOL_IDS=$OUT/tree_quality/pool_ids.txt
+UNION=$OUT/tree_quality/union
+SLICES=$OUT/tree_quality/alignments
 POOL=$BENCH/pool/pool.fasta
 DRAWS=$BENCH/draws
 ALIGN=$BENCH/align
@@ -359,6 +364,49 @@ stage_subset_select() {
     log "wrote $SUBSETS (one id list per subset, plus subsets_summary.tsv and subsets_report.txt)"
 }
 
+stage_subset_extract() {
+    [ -d "$SUBSETS" ] || die "no subsets yet: run subset-select"
+    [ -n "$POOL_FASTA" ] || die "set POOL_FASTA in the config"
+    mkdir -p "$UNION"
+    if [ -s "$UNION/union.fasta" ]; then
+        log "union exists: $UNION/union.fasta ($(grep -c '^>' "$UNION/union.fasta") sequences); delete it to rebuild"
+        return
+    fi
+    "$PYTHON" "$HERE/extract_sequences.py" --subsets "$SUBSETS" --pool "$POOL_FASTA" \
+        --out "$UNION/union.fasta.part" --report "$UNION/extract_report.txt"
+    mv "$UNION/union.fasta.part" "$UNION/union.fasta"
+    log "wrote $UNION/union.fasta"
+}
+
+# One alignment for every subset: same aligner, same reference, same columns.
+stage_subset_align() {
+    [ -s "$UNION/union.fasta" ] || die "no union yet: run subset-extract"
+    have "$MAFFT" || die "mafft not found (set MAFFT)"
+    local out=$UNION/union_aln.fasta
+    if [ -s "$out" ]; then
+        log "alignment exists: $out; delete it to rebuild"
+        return
+    fi
+    log "aligning $(grep -c '^>' "$UNION/union.fasta") sequences against $REF_FASTA (threads $BENCH_THREADS)"
+    mkdir -p "$BENCH"; header_align
+    local n; n=$(grep -c '^>' "$UNION/union.fasta")
+    run_timed "$ALIGN_TSV" align-union mafft-addfragments "$n" 0 "$BENCH_THREADS" -- \
+        sh -c "'$MAFFT' --thread $BENCH_THREADS --6merpair --keeplength --addfragments \
+               '$UNION/union.fasta' '$REF_FASTA' > '$out.part'"
+    [ -s "$out.part" ] || die "mafft produced nothing; see the row in $ALIGN_TSV"
+    mv "$out.part" "$out"
+    check_alignment mafft-addfragments "$out"
+    log "wrote $out (its timing is in $ALIGN_TSV, stage align-union)"
+}
+
+stage_subset_slice() {
+    [ -s "$UNION/union_aln.fasta" ] || die "no alignment yet: run subset-align"
+    mkdir -p "$SLICES"
+    "$PYTHON" "$HERE/slice_alignment.py" --alignment "$UNION/union_aln.fasta" \
+        --subsets "$SUBSETS" --reference "$REF_FASTA" --out "$SLICES"
+    log "wrote $SLICES (one alignment per subset, plus slices_summary.tsv)"
+}
+
 stage_pool_ids() {
     [ -n "$POOL_FASTA" ] || die "set POOL_FASTA in the config"
     [ -f "$POOL_FASTA" ] || die "POOL_FASTA not found: $POOL_FASTA"
@@ -419,5 +467,8 @@ case $stage in
     pool-ids)     stage_pool_ids ;;
     subset-index) stage_subset_index ;;
     subset-select) stage_subset_select ;;
+    subset-extract) stage_subset_extract ;;
+    subset-align) stage_subset_align ;;
+    subset-slice) stage_subset_slice ;;
     *)            echo "unknown stage: $stage" >&2; usage ;;
 esac

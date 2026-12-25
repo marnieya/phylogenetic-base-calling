@@ -17,9 +17,10 @@ repository** — only the scripts.
 ## Status
 
 - **Benchmark stages: usable.** `preflight`, `bench-pool`, `bench-draw`, `bench-align`, `bench-tree`, `bench-table`.
-- **Metadata index and subset selection: usable.** `meta-header`, `subset-index`, `subset-select`.
-- **From sequence extraction onwards: not written yet** (extraction, one alignment, slicing, tronko-build,
-  tronko-assign, calls, figures).
+- **Metadata index, subset selection and their alignments: usable.** `meta-header`, `pool-ids`,
+  `subset-index`, `subset-select`, `subset-extract`, `subset-align`, `subset-slice`.
+- **From tree building onwards: not written yet** (trees per subset, tronko-build, tronko-assign, calls,
+  figures).
 
 ## The experiment (settled 2026-12-24)
 
@@ -79,6 +80,24 @@ many of our 64 haplotypes have an exact match is measured later, from the alignm
 
 The reference genome is not drawn from the pool: the alignment stage adds it to every subset, where it roots the
 tree and fixes the coordinates.
+
+## Sequences and alignments
+
+```sh
+./run.sh subset-extract   # the union of all subsets, pulled from the pool in one pass
+./run.sh subset-align     # one mafft run against the reference; its timing lands in bench_align.tsv
+./run.sh subset-slice     # one alignment per subset, reference first
+```
+
+Because the draws are nested, the union is about the size of the largest subset (roughly N plus the Omicron
+sequences), so this is one alignment of a few thousand sequences, not one per subset. Every subset therefore
+has identical columns, and nothing differs between cells except which sequences the tree is built from.
+`subset-extract` fails loudly, naming the subsets involved, if the pool lacks an id; with `pool-ids` in place
+that should not happen.
+
+The alignment is reference-guided (`--keeplength --addfragments`), so it keeps the reference's 29,903 columns
+and the priors, `error_estimate` and the calls work unchanged. Its wall-clock, CPU and peak memory are recorded
+in `bench_align.tsv` under the stage name `align-union`, so the one-off cost of this step is measured too.
 
 ## Benchmark
 
