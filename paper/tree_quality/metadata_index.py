@@ -67,6 +67,27 @@ CANDIDATES = {
 FIELDS = ["id", "strain", "accession", "lineage", "clade", "date", "country"]
 
 
+def id_candidates(strain, accession):
+    """The names a pool FASTA might use for this record, best first.
+
+    UShER metadata names a sample `strain|accession|date`, while sequence files use the strain or the
+    accession alone, with or without a version suffix. Trying each form is what lets the two line up.
+    """
+    out = []
+    for value in (strain, accession):
+        if not value:
+            continue
+        for part in [value] + (value.split("|") if "|" in value else []):
+            part = part.strip()
+            if not part or part in out:
+                continue
+            out.append(part)
+            stem = part.rsplit(".", 1)[0]
+            if stem != part and part.rsplit(".", 1)[-1].isdigit() and stem not in out:
+                out.append(stem)
+    return out
+
+
 def opener(path):
     if path.endswith(".zst"):
         p = subprocess.Popen(["zstdcat", path], stdout=subprocess.PIPE)
@@ -166,15 +187,17 @@ def main():
                 continue
 
         strain, acc = get("strain"), get("accession")
-        if pool_ids is None:
-            ident = strain or acc
-        elif strain in pool_ids:
-            ident = strain
-        elif acc in pool_ids:
-            ident = acc
-        else:
-            dropped["not_in_pool"] += 1
+        names = id_candidates(strain, acc)
+        if not names:
+            dropped["no_name"] += 1
             continue
+        if pool_ids is None:
+            ident = names[0]
+        else:
+            ident = next((n for n in names if n in pool_ids), None)
+            if ident is None:
+                dropped["not_in_pool"] += 1
+                continue
 
         group = classify(lineage, clade, our)
         seen[group] += 1

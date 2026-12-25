@@ -29,12 +29,34 @@ def opener(path):
     return open(path, errors="replace")
 
 
+def aliases(ident):
+    """The names a pool FASTA might use for a wanted id.
+
+    Subset ids can be UShER-style `strain|accession|date` while the pool's headers are the strain or the
+    accession alone, with or without a version suffix; matching on any of those forms joins the two up.
+    """
+    out = {ident}
+    for part in ident.split("|"):
+        part = part.strip()
+        if not part:
+            continue
+        out.add(part)
+        stem = part.rsplit(".", 1)[0]
+        if stem != part and part.rsplit(".", 1)[-1].isdigit():
+            out.add(stem)
+    return out
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--subsets", required=True, help="directory of subset_*.tsv")
     p.add_argument("--pool", required=True)
     p.add_argument("--out", required=True, help="FASTA of the union")
     p.add_argument("--report", required=True)
+    p.add_argument("--allow-missing", action="store_true",
+                   help="carry on when the pool lacks ids (still reported). For the R3.2 candidate set, where "
+                        "a missing sequence only shrinks the comparison; not for subsets, whose composition "
+                        "is the point")
     args = p.parse_args()
 
     wanted = defaultdict(set)           # id -> the subsets that ask for it
@@ -48,18 +70,28 @@ def main():
     print(f"sequences to extract: {len(wanted):,} (named by {len(set().union(*wanted.values()))} subsets)",
           file=sys.stderr)
 
+    # every form of a wanted id that a pool header might use -> the id the subsets call it
+    alias_of = {}
+    for ident in wanted:
+        for alias in aliases(ident):
+            alias_of.setdefault(alias, ident)
+
     found = set()
     written = 0
     with opener(args.pool) as fh, open(args.out, "w") as out:
         keep = False
         for line in fh:
             if line.startswith(">"):
-                ident = line[1:].strip().split()[0]
-                keep = ident in wanted and ident not in found
+                header = line[1:].strip().split()[0]
+                ident = alias_of.get(header)
+                if ident is None:
+                    stem = header.rsplit(".", 1)[0]
+                    ident = alias_of.get(stem) if stem != header else None
+                keep = ident is not None and ident not in found
                 if keep:
                     found.add(ident)
                     written += 1
-                    out.write(f">{ident}\n")
+                    out.write(f">{ident}\n")      # the name the subsets use, so slicing lines up
             elif keep:
                 out.write(line if line.endswith("\n") else line + "\n")
 
@@ -75,7 +107,12 @@ def main():
 
     print(open(args.report).read())
     if missing:
-        sys.exit(f"{len(missing)} of {len(wanted)} ids are not in the pool; see {args.report}")
+        message = f"{len(missing)} of {len(wanted)} ids are not in the pool; see {args.report}"
+        if not args.allow_missing:
+            sys.exit(message)
+        print("WARNING: " + message, file=sys.stderr)
+        if not found:
+            sys.exit("nothing was extracted: the ids and the pool's headers do not match at all")
 
 
 if __name__ == "__main__":

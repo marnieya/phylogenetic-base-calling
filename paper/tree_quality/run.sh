@@ -441,9 +441,11 @@ stage_r32_align() {
     mkdir -p "$R32"
 
     if [ ! -s "$R32/candidates.fasta" ]; then
+        # a candidate the pool lacks only shrinks the comparison set, so this one does not stop on it
         "$PYTHON" "$HERE/extract_sequences.py" --subsets "$R32/ids" --pool "$POOL_FASTA" \
-            --out "$R32/candidates.fasta.part" --report "$R32/extract_report.txt"
+            --out "$R32/candidates.fasta.part" --report "$R32/extract_report.txt" --allow-missing
         mv "$R32/candidates.fasta.part" "$R32/candidates.fasta"
+        log "candidates extracted: $(grep -c '^>' "$R32/candidates.fasta") (see $R32/extract_report.txt)"
     fi
 
     # the ground truth of each sample, renamed to the run id
