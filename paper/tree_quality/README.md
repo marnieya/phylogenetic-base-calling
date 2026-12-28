@@ -204,10 +204,8 @@ laptop numbers for sanity only; the numbers for the response come from the clust
 
 ## Building the databases
 
-`db_stages.sh prepare | tree | build | all` turns each subset alignment into a tronko database. These stages
-belong in `run.sh` and should be folded into it; they are separate only because `run.sh` could not be edited
-when they were written. They read the same `config.sh` and write timings to `bench/bench_db.tsv` in the same
-columns as the other tables.
+`./run.sh subset-prepare`, `subset-tree` and `db-build` turn each subset alignment into a tronko database,
+with timings in `bench/bench_db.tsv` in the same columns as the other tables.
 
 - **prepare** collapses identical sequences (RAxML-NG drops duplicates itself, which would leave the tree, MSA
   and taxonomy disagreeing about which names exist; collapsing first also keeps both builders on the same
@@ -230,3 +228,12 @@ are what R2.4 asks for.
 
 Tables are written with Unix line endings rather than csv's CRLF default, because `awk`, `cut` and `sort` read
 them too and a trailing carriage return silently breaks the last column.
+
+## Re-running after something changes
+
+Every stage skips work that is already done, and each compares its output against the inputs it was made
+from: a stage whose inputs are newer rebuilds rather than skipping. That distinction matters. The first
+re-run after the deposit-date fix reused the candidate set it was meant to replace, because the candidate
+FASTA and the alignment already existed, and the report came back with the same distances as before - a
+corrected pipeline reporting the uncorrected answer. Inputs are compared by modification time, so after
+editing a script by hand, touch the file it writes from, or delete the output you want rebuilt.

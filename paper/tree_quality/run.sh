@@ -23,6 +23,9 @@
 #   r32-candidates            the pool's sequences collected before the database's cutoff, by lineage
 #   r32-align                 our samples' ground truth and those candidates, aligned together
 #   r32-nearest               per sample: the closest candidate, the distance, the sites that differ
+#   subset-prepare            per subset: unique sequences, safe labels, taxonomy for tronko-build
+#   subset-tree               per subset: a tree per builder, rooted on the reference
+#   db-build                  per subset and builder: tronko-build -l
 #   r32-sites [SUBSAMPLE]     accuracy and call rate at those sites, from the calls that already exist
 #
 # Later stages (subset selection, sequence extraction, one alignment, slicing, tronko-build, tronko-assign,
@@ -85,6 +88,14 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${IQTREE:=iqtree2}"
 : "${TRONKO_BUILD:=tronko-build}"        # public tronko: github.com/lpipes/tronko
 : "${TRONKO_ASSIGN:=tronko-assign}"
+: "${TRONKO_BUILD_ARGS:=}"               # extra arguments for tronko-build, if any
+
+: "${TREE_BUILDERS:=fasttree raxml}"     # R2.3 asks for more than one; both read the same prepared MSA
+: "${TREE_RAXML_MAX_N:=1000}"            # above this many unique sequences raxml-ng is skipped
+: "${TREE_FORCE_RAXML:=0}"               # 1: build with raxml-ng whatever the size
+: "${FASTTREE_ARGS:=-nt -gtr -nosupport}"
+: "${RAXML_ARGS:=--model GTR+G --search1 --tree pars{1}}"   # one search; the default 20 is far costlier
+: "${DB_THREADS:=$BENCH_THREADS}"
 
 BENCH=$OUT/tree_quality/bench
 INDEX=$OUT/tree_quality/index
@@ -93,12 +104,14 @@ POOL_IDS=$OUT/tree_quality/pool_ids.txt
 UNION=$OUT/tree_quality/union
 SLICES=$OUT/tree_quality/alignments
 R32=$OUT/tree_quality/r32
+DB=$OUT/tree_quality/db
 POOL=$BENCH/pool/pool.fasta
 DRAWS=$BENCH/draws
 ALIGN=$BENCH/align
 TREES=$BENCH/trees
 ALIGN_TSV=$BENCH/bench_align.tsv
 TREE_TSV=$BENCH/bench_tree.tsv
+DB_TSV=$BENCH/bench_db.tsv
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -149,6 +162,28 @@ header_align() {
 }
 header_tree() {
     [ -s "$TREE_TSV" ] || printf 'stage\ttool\tn\tseed\tthreads\twall_s\tuser_s\tsys_s\tmax_rss_kb\texit\tdate\n' > "$TREE_TSV"
+}
+
+header_db() {
+    [ -s "$DB_TSV" ] || printf 'stage\ttool\tn\tseed\tthreads\twall_s\tuser_s\tsys_s\tmax_rss_kb\texit\tdate\n' > "$DB_TSV"
+}
+
+# stale <target> <dependency...>: true when the target is missing or older than any dependency.
+# Skipping finished work is what makes these stages re-runnable, but skipping work whose inputs have since
+# changed silently answers the old question: an r32 re-run after the deposit-date fix reused the candidate
+# set it was meant to replace, and the numbers came back unchanged.
+stale() {
+    local target=$1 dep; shift
+    [ -s "$target" ] || return 0
+    for dep in "$@"; do
+        [ -e "$dep" ] || continue
+        if [ -d "$dep" ]; then
+            if [ -n "$(find "$dep" -newer "$target" -print -quit 2>/dev/null)" ]; then return 0; fi
+        elif [ "$dep" -nt "$target" ]; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -386,8 +421,8 @@ stage_subset_extract() {
     [ -d "$SUBSETS" ] || die "no subsets yet: run subset-select"
     [ -n "$POOL_FASTA" ] || die "set POOL_FASTA in the config"
     mkdir -p "$UNION"
-    if [ -s "$UNION/union.fasta" ]; then
-        log "union exists: $UNION/union.fasta ($(grep -c '^>' "$UNION/union.fasta") sequences); delete it to rebuild"
+    if ! stale "$UNION/union.fasta" "$SUBSETS"; then
+        log "union is up to date: $UNION/union.fasta ($(grep -c '^>' "$UNION/union.fasta") sequences)"
         return
     fi
     "$PYTHON" "$HERE/extract_sequences.py" --subsets "$SUBSETS" --pool "$POOL_FASTA" \
@@ -401,8 +436,8 @@ stage_subset_align() {
     [ -s "$UNION/union.fasta" ] || die "no union yet: run subset-extract"
     have "$MAFFT" || die "mafft not found (set MAFFT)"
     local out=$UNION/union_aln.fasta
-    if [ -s "$out" ]; then
-        log "alignment exists: $out; delete it to rebuild"
+    if ! stale "$out" "$UNION/union.fasta"; then
+        log "alignment is up to date: $out"
         return
     fi
     log "aligning $(grep -c '^>' "$UNION/union.fasta") sequences against $REF_FASTA (threads $BENCH_THREADS)"
@@ -425,6 +460,96 @@ stage_subset_slice() {
     log "wrote $SLICES (one alignment per subset, plus slices_summary.tsv)"
 }
 
+# The reference's sanitised label, which is what the tree is rooted on.
+db_outgroup() { awk -F'\t' 'NR > 1 && $3 == "yes" { print $1; exit }' "$1/labels.tsv"; }
+
+# Unique sequences, Newick-safe labels and a taxonomy: the files tronko-build reads, alongside a tree.
+stage_subset_prepare() {
+    local f name sub
+    compgen -G "$SLICES/*.fasta" >/dev/null || die "no subset alignments yet: run subset-slice"
+    for f in "$SLICES"/*.fasta; do
+        name=$(basename "$f" .fasta)
+        sub="$SUBSETS/$name.tsv"
+        stale "$DB/$name/msa.fasta" "$f" "$sub" || continue
+        [ -f "$sub" ] || log "WARNING: no $sub; $name's taxonomy will say unknown"
+        mkdir -p "$DB/$name"
+        "$PYTHON" "$HERE/prepare_db_inputs.py" --alignment "$f" --subset "$sub" \
+            --reference "$REF_FASTA" --out "$DB/$name"
+    done
+    log "prepared $(find "$DB" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ') databases in $DB"
+}
+
+# A tree per subset per builder, rooted on the reference: tronko-build needs a rooted tree, and neither
+# FastTree nor RAxML-NG gives one.
+stage_subset_tree() {
+    local d name n builder root outgroup
+    compgen -G "$DB/*/msa.fasta" >/dev/null || die "nothing prepared yet: run subset-prepare"
+    mkdir -p "$BENCH"; header_db
+    for d in "$DB"/*/; do
+        d=${d%/}
+        [ -s "$d/msa.fasta" ] || continue
+        name=$(basename "$d")
+        n=$(grep -c '^>' "$d/msa.fasta")
+        outgroup=$(db_outgroup "$d")
+        [ -n "$outgroup" ] || die "$name: no reference row in labels.tsv"
+        for builder in $TREE_BUILDERS; do
+            root="$d/tree_$builder.rooted.nwk"
+            stale "$root" "$d/msa.fasta" || continue
+            case $builder in
+                fasttree)
+                    have "$FASTTREE" || { log "skip $name fasttree: $FASTTREE not found"; continue; }
+                    run_timed "$DB_TSV" tree fasttree "$n" 0 1 -- \
+                        sh -c "'$FASTTREE' $FASTTREE_ARGS '$d/msa.fasta' > '$d/tree_fasttree.nwk'"
+                    ;;
+                raxml)
+                    have "$RAXML_NG" || { log "skip $name raxml: $RAXML_NG not found"; continue; }
+                    if [ "$n" -gt "$TREE_RAXML_MAX_N" ] && [ "$TREE_FORCE_RAXML" != 1 ]; then
+                        log "skip $name raxml: $n sequences over TREE_RAXML_MAX_N=$TREE_RAXML_MAX_N"
+                        continue
+                    fi
+                    rm -f "$d"/raxml.raxml.*
+                    # shellcheck disable=SC2086
+                    run_timed "$DB_TSV" tree raxml "$n" 0 "$DB_THREADS" -- \
+                        "$RAXML_NG" --msa "$d/msa.fasta" --prefix "$d/raxml" \
+                        --threads "$DB_THREADS" --seed "$INDEX_SEED" $RAXML_ARGS
+                    [ -s "$d/raxml.raxml.bestTree" ] || { log "$name: raxml-ng wrote no bestTree"; continue; }
+                    cp "$d/raxml.raxml.bestTree" "$d/tree_raxml.nwk"
+                    ;;
+                *)  die "unknown tree builder: $builder (TREE_BUILDERS)" ;;
+            esac
+            [ -s "$d/tree_$builder.nwk" ] || { log "$name $builder: no tree written"; continue; }
+            "$PYTHON" "$HERE/reroot_newick.py" --tree "$d/tree_$builder.nwk" \
+                --outgroup "$outgroup" --out "$root"
+        done
+    done
+    log "timings in $DB_TSV"
+}
+
+stage_db_build() {
+    local d name n builder tree target
+    compgen -G "$DB/*/msa.fasta" >/dev/null || die "nothing prepared yet: run subset-prepare"
+    have "$TRONKO_BUILD" || die "$TRONKO_BUILD not found: build it from github.com/lpipes/tronko, or set TRONKO_BUILD"
+    mkdir -p "$BENCH"; header_db
+    for d in "$DB"/*/; do
+        d=${d%/}
+        name=$(basename "$d")
+        n=$(grep -c '^>' "$d/msa.fasta")
+        for builder in $TREE_BUILDERS; do
+            tree="$d/tree_$builder.rooted.nwk"
+            target="$d/tronko_$builder"
+            [ -s "$tree" ] || continue
+            stale "$target/reference_tree.txt" "$tree" "$d/msa.fasta" "$d/taxonomy.txt" || continue
+            mkdir -p "$target"
+            # shellcheck disable=SC2086
+            run_timed "$DB_TSV" db-build "$builder" "$n" 0 "$DB_THREADS" -- \
+                "$TRONKO_BUILD" -l -t "$tree" -m "$d/msa.fasta" -x "$d/taxonomy.txt" \
+                -d "$target" $TRONKO_BUILD_ARGS
+            [ -s "$target/reference_tree.txt" ] || log "$name $builder: tronko-build wrote no reference_tree.txt"
+        done
+    done
+    log "timings in $DB_TSV"
+}
+
 stage_r32_candidates() {
     [ -s "$INDEX/group_counts.tsv" ] || die "no index yet: run subset-index"
     mkdir -p "$R32/ids"
@@ -442,7 +567,7 @@ stage_r32_align() {
     have "$MAFFT" || die "mafft not found (set MAFFT)"
     mkdir -p "$R32"
 
-    if [ ! -s "$R32/candidates.fasta" ]; then
+    if stale "$R32/candidates.fasta" "$R32/ids/subset_r32_candidates.tsv"; then
         # a candidate the pool lacks only shrinks the comparison set, so this one does not stop on it
         "$PYTHON" "$HERE/extract_sequences.py" --subsets "$R32/ids" --pool "$POOL_FASTA" \
             --out "$R32/candidates.fasta.part" --report "$R32/extract_report.txt" --allow-missing
@@ -451,7 +576,7 @@ stage_r32_align() {
     fi
 
     # the ground truth of each sample, renamed to the run id
-    if [ ! -s "$R32/samples_gt.fasta" ]; then
+    if stale "$R32/samples_gt.fasta" "$R32_SAMPLES"; then
         : > "$R32/samples_gt.fasta.part"
         local run gt found=0 absent=0
         while read -r run; do
@@ -471,8 +596,8 @@ stage_r32_align() {
     fi
 
     local out=$R32/r32_aln.fasta
-    if [ -s "$out" ]; then
-        log "alignment exists: $out; delete it to rebuild"
+    if ! stale "$out" "$R32/candidates.fasta" "$R32/samples_gt.fasta"; then
+        log "alignment is up to date: $out"
         return
     fi
     cat "$R32/samples_gt.fasta" "$R32/candidates.fasta" > "$R32/to_align.fasta"
@@ -571,6 +696,9 @@ case $stage in
     subset-extract) stage_subset_extract ;;
     subset-align) stage_subset_align ;;
     subset-slice) stage_subset_slice ;;
+    subset-prepare) stage_subset_prepare ;;
+    subset-tree)  stage_subset_tree ;;
+    db-build)     stage_db_build ;;
     r32-candidates) stage_r32_candidates ;;
     r32-align)    stage_r32_align ;;
     r32-nearest)  stage_r32_nearest ;;
