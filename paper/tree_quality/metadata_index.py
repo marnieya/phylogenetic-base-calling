@@ -218,12 +218,12 @@ def main():
 
     for group, rows in keep.items():
         with open(os.path.join(args.out, f"candidates_{group}.tsv"), "w", newline="") as out:
-            w = csv.writer(out, delimiter="\t")
+            w = csv.writer(out, delimiter="\t", lineterminator="\n")
             w.writerow(FIELDS)
             w.writerows(rows)
 
     with open(os.path.join(args.out, "group_counts.tsv"), "w", newline="") as out:
-        w = csv.writer(out, delimiter="\t")
+        w = csv.writer(out, delimiter="\t", lineterminator="\n")
         w.writerow(["group", "candidates", "records_in_group", "sampled"])
         for g in sorted(set(list(keep) + ["other"])):
             kept = len(keep.get(g, []))

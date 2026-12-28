@@ -59,3 +59,11 @@ PYTHON=python3
 # R32_THRESHOLD_DELTA=1e-5          # PP threshold as 1 - delta
 # R32_MIN_COVERED=0.9               # candidates below this fraction of unambiguous bases are not searched
 # R32_DATE_FIELD=date_submitted     # the cutoff applies to the deposit date; needs metadata that records it
+
+# --- databases -----------------------------------------------------------
+# TREE_BUILDERS="fasttree raxml"    # tree builders tronko-build can use
+# TREE_RAXML_MAX_N=1000             # above this many unique sequences, raxml-ng is skipped
+# TREE_FORCE_RAXML=0                # 1: build with raxml-ng whatever the size
+# RAXML_ARGS="--model GTR+G --search1 --tree pars{1}"
+# DB_THREADS=8
+# TRONKO_BUILD=/path/to/tronko-build

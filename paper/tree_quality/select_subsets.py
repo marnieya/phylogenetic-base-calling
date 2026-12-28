@@ -110,7 +110,7 @@ def main():
 
     summary_path = os.path.join(args.out, "subsets_summary.tsv")
     with open(summary_path, "w", newline="") as sfh:
-        summary = csv.writer(sfh, delimiter="\t")
+        summary = csv.writer(sfh, delimiter="\t", lineterminator="\n")
         summary.writerow(
             ["scheme", "n_requested", "seed", "n_selected", "omicron", "lineages_covered"]
             + [f"n_{g}" for g in BACKBONE] + ["shortfall"]
@@ -154,7 +154,7 @@ def main():
 
                     out_path = os.path.join(args.out, f"subset_{scheme}_n{n}_s{seed}.tsv")
                     with open(out_path, "w", newline="") as fh:
-                        w = csv.writer(fh, delimiter="\t")
+                        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
                         w.writerow(["id", "strain", "accession", "lineage", "clade", "group"])
                         for r in rows:
                             w.writerow([r["id"], r["strain"], r["accession"],

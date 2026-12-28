@@ -117,7 +117,7 @@ def main():
 
     out_path = os.path.join(args.out, f"r32_sites_{args.subsample}.tsv")
     with open(out_path, "w", newline="") as fh:
-        w = csv.writer(fh, delimiter="\t")
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
         w.writerow(["sample", "distinguishing_sites", "sites_with_calls",
                     "sa_accuracy_sites", "sa_call_rate_sites", "pp_accuracy_sites", "pp_call_rate_sites",
                     "sa_accuracy_all", "sa_call_rate_all", "pp_accuracy_all", "pp_call_rate_all"])

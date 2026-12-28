@@ -166,14 +166,14 @@ def main():
             site_rows.append([sid, pos + 1, base_s, base_c, ref[pos]])
 
     with open(os.path.join(args.out, "nearest.tsv"), "w", newline="") as fh:
-        w = csv.writer(fh, delimiter="\t")
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
         w.writerow(["sample", "nearest_id", "nearest_lineage", "nearest_group",
                     "distance", "positions_compared", "sample_positions_unambiguous",
                     "candidates_searched"])
         w.writerows(rows)
 
     with open(os.path.join(args.out, "distinguishing_sites.tsv"), "w", newline="") as fh:
-        w = csv.writer(fh, delimiter="\t")
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
         w.writerow(["sample", "position", "sample_base", "nearest_base", "reference_base"])
         w.writerows(site_rows)
 

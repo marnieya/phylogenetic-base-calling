@@ -46,7 +46,7 @@ def main():
         cells[(r["stage"], r["tool"], int(r["n"]))].append(r)
 
     with open(args.out, "w", newline="") as fh:
-        w = csv.writer(fh, delimiter="\t")
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
         w.writerow(
             ["stage", "tool", "n", "runs", "wall_s", "wall_s_min", "wall_s_max",
              "cpu_s", "max_rss_mb", "s_per_1k_seqs", "failures"]

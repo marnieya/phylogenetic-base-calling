@@ -201,3 +201,32 @@ laptop numbers for sanity only; the numbers for the response come from the clust
 - Peak memory needs GNU `time` (`/usr/bin/time -v`); without it the TSV still records wall-clock time.
 - The production (Bridges-2) numbers for the full database are measured separately with `sacct` on the recorded
   job ids, not here.
+
+## Building the databases
+
+`db_stages.sh prepare | tree | build | all` turns each subset alignment into a tronko database. These stages
+belong in `run.sh` and should be folded into it; they are separate only because `run.sh` could not be edited
+when they were written. They read the same `config.sh` and write timings to `bench/bench_db.tsv` in the same
+columns as the other tables.
+
+- **prepare** collapses identical sequences (RAxML-NG drops duplicates itself, which would leave the tree, MSA
+  and taxonomy disagreeing about which names exist; collapsing first also keeps both builders on the same
+  input), sanitises names for Newick, and writes `msa.fasta`, `taxonomy.txt`, `labels.tsv` and
+  `duplicates.tsv`. A subset of N sequences becomes a database of fewer unique haplotypes: both numbers are in
+  `prepare_report.txt` and belong in the cost table.
+- **tree** builds with FastTree and RAxML-NG (`TREE_BUILDERS`) and roots each tree on the reference with
+  `reroot_newick.py`, since tronko-build needs a rooted tree and both builders give unrooted ones. RAxML-NG is
+  skipped above `TREE_RAXML_MAX_N` (1000) unless `TREE_FORCE_RAXML=1`, and runs one search rather than the
+  default twenty (`RAXML_ARGS`).
+- **build** runs `tronko-build -l -t <rooted tree> -m <msa> -x <taxonomy> -d <dir>` per subset and builder.
+
+The taxonomy is synthetic: five fixed ranks, then Nextstrain clade and Pango lineage with the label. Only the
+last two carry information, which is all tronko's LCA needs for a single-species tree.
+
+**Placement is not here.** Public `tronko-assign` reports an assignment table and no per-site posteriors, so
+the priors still need the lab's `big_tronko` and `print-PP`. Everything above is independent of that question:
+the alignments and trees stay valid whichever build does the placing, and the tree-building costs they measure
+are what R2.4 asks for.
+
+Tables are written with Unix line endings rather than csv's CRLF default, because `awk`, `cut` and `sort` read
+them too and a trailing carriage return silently breaks the last column.

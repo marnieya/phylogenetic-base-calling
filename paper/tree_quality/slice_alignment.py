@@ -78,7 +78,7 @@ def main():
             print(f"WARNING: {name}: {len(missing)} ids not in the alignment", file=sys.stderr)
 
     with open(os.path.join(args.out, "slices_summary.tsv"), "w", newline="") as fh:
-        w = csv.writer(fh, delimiter="\t")
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
         w.writerow(["subset", "ids_requested", "sequences_written_incl_reference", "columns", "missing"])
         w.writerows(rows)
     print(f"wrote {len(rows)} subset alignments to {args.out}")

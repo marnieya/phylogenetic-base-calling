@@ -80,7 +80,7 @@ def main():
 
     out_path = os.path.join(args.out, "subset_r32_candidates.tsv")
     with open(out_path, "w", newline="") as fh:
-        w = csv.writer(fh, delimiter="\t")
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
         w.writerow(["id", "strain", "accession", "lineage", "clade", "group"])
         for r in kept:
             w.writerow([r["id"], r["strain"], r["accession"], r["lineage"], r["clade"], r["group"]])
