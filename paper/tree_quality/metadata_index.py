@@ -230,7 +230,7 @@ def main():
             w.writerow([g, kept, seen[g], "yes" if seen[g] > kept else "no"])
 
     with open(os.path.join(args.out, "index_report.txt"), "w") as rep:
-        rep.write("columns used\n")
+        rep.write(f"metadata\t{args.metadata}\n\ncolumns used\n")
         for k, v in cols.items():
             rep.write(f"  {k}\t{v or '(none)'}\n")
         rep.write(f"\nrows read\t{total}\n")

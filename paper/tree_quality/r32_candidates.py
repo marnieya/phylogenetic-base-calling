@@ -46,7 +46,7 @@ def main():
 
     by_lineage = defaultdict(list)
     seen_group = Counter()
-    too_late = no_date = 0
+    too_late = no_date = no_value = 0
 
     for path in sorted(glob.glob(os.path.join(args.index, "candidates_*.tsv"))):
         group = os.path.basename(path)[len("candidates_"):-len(".tsv")]
@@ -64,6 +64,9 @@ def main():
                     "collection date instead - which is not the same question and understates the distances.")
             for row in reader:
                 date = (row.get(args.date_field) or "").strip()
+                if not date:
+                    no_value += 1
+                    continue
                 if len(date) < 10:                 # a partial date cannot be placed either side of the cutoff
                     no_date += 1
                     continue
@@ -91,7 +94,8 @@ def main():
                   f"per lineage\t{args.per_lineage}\nseed\t{args.seed}\n")
         rep.write(f"\nkept\t{len(kept)}\nlineages\t{len(by_lineage)}\n")
         rep.write(f"dropped: {args.date_field} on or after the cutoff\t{too_late}\n")
-        rep.write(f"dropped: no full collection date\t{no_date}\n")
+        rep.write(f"dropped: {args.date_field} empty\t{no_value}\n")
+        rep.write(f"dropped: {args.date_field} partial\t{no_date}\n")
         rep.write("\nrecords before the cutoff, per index group\n")
         for g, n in seen_group.most_common():
             rep.write(f"  {g}\t{n}\n")
@@ -100,6 +104,23 @@ def main():
             rep.write(f"  {lin}\t{len(rows)}\n")
 
     print(open(report).read())
+
+    if not kept:
+        total = too_late + no_value + no_date
+        message = [f"no candidates: every one of {total} records was dropped."]
+        if no_value == total:
+            message.append(
+                f"Every record's {args.date_field} is empty. The index writes that column whether or not the\n"
+                "metadata had one, so this means the metadata did not: check 'columns used' in the index's\n"
+                "index_report.txt. Deposit dates come from metadata that records them, e.g. the Nextstrain open\n"
+                "build's metadata.tsv.zst (data.nextstrain.org/files/ncov/open/).")
+        elif no_value:
+            message.append(f"{no_value} records have no {args.date_field} and {too_late} were deposited on or "
+                           f"after {args.cutoff}.")
+        else:
+            message.append(f"All {too_late} dated records were deposited on or after {args.cutoff}, which is "
+                           "unlikely for an archive spanning 2020 onwards: check the date format in the index.")
+        sys.exit("\n".join(message))
     print(f"wrote {out_path}")
 
 
