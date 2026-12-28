@@ -98,6 +98,9 @@ def opener(path):
     return open(path, errors="replace")
 
 
+MISSING = {"?", "NA", "na", "unknown", "Unknown", "None", "null", "-"}
+
+
 def pick(header, names):
     lower = {h.lower(): h for h in header}
     for n in names:
@@ -159,7 +162,7 @@ def main():
     keep = {}
     total = 0
 
-    for row in csv.reader(fh, delimiter="\t"):
+    for row in csv.reader(fh, delimiter="\t", quoting=csv.QUOTE_NONE):
         if len(row) < len(header):
             dropped["short_row"] += 1
             continue
@@ -167,7 +170,10 @@ def main():
 
         def get(key):
             i = idx[key]
-            return row[i].strip() if i is not None else ""
+            value = row[i].strip() if i is not None else ""
+            # this metadata writes "?" where a value is unknown; an empty string says the same thing
+            # without looking like data to a date comparison or a lineage name
+            return "" if value in MISSING else value
 
         lineage, clade = get("lineage"), get("clade")
         if not lineage or lineage in ("?", "Unassigned", "unclassifiable", "None"):
@@ -205,7 +211,8 @@ def main():
         if group == "other":
             continue
 
-        record = [ident, strain, acc, lineage, clade, get("date"), get("country")]
+        record = [ident, strain, acc, lineage, clade, get("date"), get("date_submitted"), get("country")]
+        assert len(record) == len(FIELDS), f"record has {len(record)} values for {len(FIELDS)} columns"
         bucket = keep.setdefault(group, [])
         if len(bucket) < args.max_per_group:
             bucket.append(record)

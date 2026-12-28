@@ -76,7 +76,7 @@ def main():
     meta = {}
     if args.subset and os.path.exists(args.subset):
         with open(args.subset, newline="") as fh:
-            for row in csv.DictReader(fh, delimiter="\t"):
+            for row in csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE):
                 meta[row["id"]] = row
 
     records = list(read_fasta(args.alignment))

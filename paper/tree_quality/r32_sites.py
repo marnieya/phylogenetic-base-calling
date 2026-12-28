@@ -47,7 +47,7 @@ def main():
 
     sites = defaultdict(set)
     with open(args.sites, newline="") as fh:
-        for row in csv.DictReader(fh, delimiter="\t"):
+        for row in csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE):
             sites[row["sample"]].add(int(row["position"]))
     if not sites:
         sys.exit(f"no positions in {args.sites}")

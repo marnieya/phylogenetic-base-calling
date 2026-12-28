@@ -114,7 +114,7 @@ def main():
     meta = {}
     if args.candidate_metadata:
         with open(args.candidate_metadata, newline="") as fh:
-            for row in csv.DictReader(fh, delimiter="\t"):
+            for row in csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE):
                 meta[row["id"]] = row
 
     samples, candidates = {}, {}

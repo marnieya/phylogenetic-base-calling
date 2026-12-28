@@ -63,7 +63,7 @@ def main():
     for path in sorted(glob.glob(os.path.join(args.subsets, "subset_*.tsv"))):
         name = os.path.basename(path)[len("subset_"):-len(".tsv")]
         with open(path, newline="") as fh:
-            for row in csv.DictReader(fh, delimiter="\t"):
+            for row in csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE):
                 wanted[row["id"]].add(name)
     if not wanted:
         sys.exit(f"no subset_*.tsv in {args.subsets}: run subset-select first")

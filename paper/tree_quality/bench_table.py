@@ -27,7 +27,7 @@ def read(path):
         return rows
     try:
         with open(path, newline="") as fh:
-            for r in csv.DictReader(fh, delimiter="\t"):
+            for r in csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE):
                 rows.append(r)
     except FileNotFoundError:
         pass

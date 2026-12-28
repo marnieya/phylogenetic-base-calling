@@ -53,7 +53,7 @@ def main():
         if wanted_groups and group not in wanted_groups:
             continue
         with open(path, newline="") as fh:
-            reader = csv.DictReader(fh, delimiter="\t")
+            reader = csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE)
             if args.date_field not in (reader.fieldnames or []):
                 sys.exit(
                     f"{os.path.basename(path)} has no '{args.date_field}' column (it has: "

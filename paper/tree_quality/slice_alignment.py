@@ -59,7 +59,7 @@ def main():
     for path in sorted(glob.glob(os.path.join(args.subsets, "subset_*.tsv"))):
         name = os.path.basename(path)[len("subset_"):-len(".tsv")]
         with open(path, newline="") as fh:
-            ids = [r["id"] for r in csv.DictReader(fh, delimiter="\t")]
+            ids = [r["id"] for r in csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE)]
         out_path = os.path.join(args.out, f"aln_{name}.fasta")
         written, missing = 0, []
         with open(out_path, "w") as out:
