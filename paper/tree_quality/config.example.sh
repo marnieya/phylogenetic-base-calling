@@ -58,3 +58,4 @@ PYTHON=python3
 # R32_SUBSAMPLE=sub5                # which depth to score
 # R32_THRESHOLD_DELTA=1e-5          # PP threshold as 1 - delta
 # R32_MIN_COVERED=0.9               # candidates below this fraction of unambiguous bases are not searched
+# R32_DATE_FIELD=date_submitted     # the cutoff applies to the deposit date; needs metadata that records it

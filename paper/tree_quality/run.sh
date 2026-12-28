@@ -61,6 +61,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${R32_CUTOFF:=2023-08-14}"            # the reference database's date
 : "${R32_PER_LINEAGE:=200}"              # candidates kept per lineage
 : "${R32_MIN_COVERED:=0.9}"              # a candidate needs an unambiguous base at this fraction of sites
+: "${R32_DATE_FIELD:=date_submitted}"    # deposit date: whether a sequence could have been in the database
 : "${R32_CALLS:=}"                       # the concatenated _precise call files to score (space separated)
 : "${R32_SUBSAMPLE:=sub5}"               # which depth to score
 : "${R32_THRESHOLD_DELTA:=1e-5}"         # PP threshold as 1 - delta (the paper's recommended threshold)
@@ -428,7 +429,7 @@ stage_r32_candidates() {
     [ -s "$INDEX/group_counts.tsv" ] || die "no index yet: run subset-index"
     mkdir -p "$R32/ids"
     "$PYTHON" "$HERE/r32_candidates.py" --index "$INDEX" --out "$R32/ids" \
-        --cutoff "$R32_CUTOFF" --per-lineage "$R32_PER_LINEAGE" --seed "$INDEX_SEED"
+        --cutoff "$R32_CUTOFF" --per-lineage "$R32_PER_LINEAGE" --date-field "$R32_DATE_FIELD" --seed "$INDEX_SEED"
 }
 
 # Our ground-truth genomes and the reference-era candidates go through one alignment, so the distances

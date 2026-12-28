@@ -58,13 +58,14 @@ CANDIDATES = {
     "lineage": ["pango_lineage", "pangolin_lineage", "Nextclade_pango", "pango_lineage_usher", "lineage"],
     "clade": ["Nextstrain_clade", "Nextstrain_clade_usher", "clade_nextstrain", "clade"],
     "date": ["date", "collection_date", "Collection date"],
+    "date_submitted": ["date_submitted", "submission_date", "Submission date", "date_released"],
     "country": ["country", "Country", "location"],
     "length": ["length", "genome_length"],
     "qc": ["QC_overall_status", "qc.overallStatus", "quality"],
     "host": ["host", "Host"],
 }
 
-FIELDS = ["id", "strain", "accession", "lineage", "clade", "date", "country"]
+FIELDS = ["id", "strain", "accession", "lineage", "clade", "date", "date_submitted", "country"]
 
 
 def id_candidates(strain, accession):

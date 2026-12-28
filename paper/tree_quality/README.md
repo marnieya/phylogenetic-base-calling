@@ -38,7 +38,16 @@ haplotype in the reference database; the database's MSA is not in hand, so the s
 hold it either, whatever it happened to include. The write-up has to say that plainly.
 
 Positions count only where both sequences have an unambiguous base, and `nearest.tsv` reports how many positions
-were compared next to every distance. `distinguishing_sites.tsv` lists the positions that separate each sample
+were compared next to every distance. **Deposit date, not collection date.** The candidate set stands in for the reference database, so what
+matters is whether a sequence had been *submitted* by the cutoff. `R32_DATE_FIELD` defaults to
+`date_submitted` and the stage fails rather than fall back if the metadata lacks it, because collection date
+is wrong in both directions: a genome collected before the cutoff but submitted after it was never in the
+database, and GenBank collection dates are sometimes impossible. Filtering on collection date made every
+sample look ~8 mutations from the reference era instead of ~30, because the nearest "pre-cutoff" sequences
+were JN.1 genomes dated 2020-2022 and submitted in 2024. UShER's public metadata has no submission date; the
+Nextstrain open build's `metadata.tsv.zst` does.
+
+`distinguishing_sites.tsv` lists the positions that separate each sample
 from its nearest neighbour, and `r32-sites` scores exactly those positions in the calls that already exist.
 
 `r32-sites` reports, per sample, accuracy and call rate for SA and for PP **at the distinguishing sites** and
