@@ -57,3 +57,4 @@ PYTHON=python3
 # R32_CALLS="/path/to/reruns/real_current/all_calls_pr_scalingMLE_precise.txt"
 # R32_SUBSAMPLE=sub5                # which depth to score
 # R32_THRESHOLD_DELTA=1e-5          # PP threshold as 1 - delta
+# R32_MIN_COVERED=0.9               # candidates below this fraction of unambiguous bases are not searched

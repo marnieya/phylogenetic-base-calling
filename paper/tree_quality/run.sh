@@ -60,6 +60,7 @@ CONFIG=${CONFIG:-$HERE/config.sh}
 : "${R32_GT_DIR:=}"                      # holds <run>_files/<run>.fasta: the full-depth ground truth
 : "${R32_CUTOFF:=2023-08-14}"            # the reference database's date
 : "${R32_PER_LINEAGE:=200}"              # candidates kept per lineage
+: "${R32_MIN_COVERED:=0.9}"              # a candidate needs an unambiguous base at this fraction of sites
 : "${R32_CALLS:=}"                       # the concatenated _precise call files to score (space separated)
 : "${R32_SUBSAMPLE:=sub5}"               # which depth to score
 : "${R32_THRESHOLD_DELTA:=1e-5}"         # PP threshold as 1 - delta (the paper's recommended threshold)
@@ -489,7 +490,8 @@ stage_r32_nearest() {
     [ -s "$R32/r32_aln.fasta" ] || die "no alignment yet: run r32-align"
     "$PYTHON" "$HERE/r32_nearest.py" --alignment "$R32/r32_aln.fasta" \
         --samples "$R32_SAMPLES" --reference "$REF_FASTA" \
-        --candidate-metadata "$R32/ids/subset_r32_candidates.tsv" --out "$R32/out"
+        --candidate-metadata "$R32/ids/subset_r32_candidates.tsv" \
+        --min-covered "$R32_MIN_COVERED" --out "$R32/out"
     log "wrote $R32/out (nearest.tsv, distinguishing_sites.tsv, nearest_report.txt)"
 }
 
